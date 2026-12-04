@@ -28,6 +28,28 @@ local MONTH_DAY = {
   L["Nov %d"],
   L["Dec %d"],
 }
+-- "Sat 9" by Lua's wday (1 = Sunday .. 7 = Saturday), so each language can put the day first
+-- (Korean "9일(토)") or use its own punctuation (German "Sa 9.").
+local WEEKDAY_DAY = {
+  L["Sun %d"],
+  L["Mon %d"],
+  L["Tue %d"],
+  L["Wed %d"],
+  L["Thu %d"],
+  L["Fri %d"],
+  L["Sat %d"],
+}
+-- "Sat, Nov 9" by Lua's wday: %s is dayLabel(epoch), so each language picks the order and separator.
+local WEEKDAY_DATE = {
+  L["Sun, %s"],
+  L["Mon, %s"],
+  L["Tue, %s"],
+  L["Wed, %s"],
+  L["Thu, %s"],
+  L["Fri, %s"],
+  L["Sat, %s"],
+}
+local WEEKEND_BAND = { 1, 1, 1 }
 
 --- A short date in the client's language: "Nov 9" (German "9. Nov.").
 ---@param t number time (seconds)
@@ -44,6 +66,7 @@ local UI = GW.UI
 ---@field xFirst table|nil first day (or hour) label
 ---@field xMid table|nil market: middle label
 ---@field xLast table|nil last day label
+---@field xDays table[]|nil 7-day chart: one weekday+day label per day
 ---@field note table|nil market: the quiet line under the key
 ---@field houses table|nil history: the other houses' prices, right of the legend
 ---@field toggles table[]|nil history: the 7d / 30d buttons
@@ -106,6 +129,125 @@ local function side() return GW.AuctionSide and GW.AuctionSide() or GW.House().s
 local function dayLabel(epoch)
   local t = date("!*t", epoch)
   return string.format(MONTH_DAY[t.month], t.day)
+end
+
+--- Whether "Highlight weekends" (Settings › Look) is turned on.
+---@return boolean
+local function highlightWeekends() return GW.Opt and GW.Opt("highlightWeekends") and true or false end
+
+--- True when a server time's UTC date falls on Saturday or Sunday.
+---@param epoch number
+---@return boolean
+local function isWeekend(epoch)
+  local wday = date("!*t", epoch).wday
+  return wday == 1 or wday == 7
+end
+
+--- "Sat 9" for a server time (UTC date), shown under each day on 7-day charts.
+---@param epoch number
+---@return string
+local function weekdayDayLabel(epoch)
+  local t = date("!*t", epoch)
+  return string.format(WEEKDAY_DAY[t.wday], t.day)
+end
+
+--- "Sat, Nov 9" for a server time (UTC date), shown as the hover tooltip title on daily charts.
+---@param epoch number
+---@return string
+local function dayTooltipLabel(epoch)
+  local t = date("!*t", epoch)
+  return string.format(WEEKDAY_DATE[t.wday], string.format(MONTH_DAY[t.month], t.day))
+end
+
+--- Creates the 7 per-day x-axis labels for a daily chart and registers them in `c.extras`.
+---@param parent table
+---@param c GoldwrightSellChart
+local function addDayLabels(parent, c)
+  c.xDays = {}
+  for i = 1, 7 do
+    local l = fs(parent, "GameFontDisableSmall", "CENTER")
+    c.xDays[i] = l
+    c.extras[#c.extras + 1] = l
+  end
+end
+
+--- Draws subtle vertical bands behind Saturday and Sunday on daily charts (7d and 30d) when
+--- "Highlight weekends" is on.
+---@param c GoldwrightSellChart
+---@param firstDay number UTC midnight of day 1
+---@param n number days shown (7 or 30)
+---@param asBars boolean|nil true when days are drawn as bars instead of line points
+local function drawWeekends(c, firstDay, n, asBars)
+  if not highlightWeekends() then return end
+  local bw = c.w / n
+  local step = n > 1 and (c.w - 6) / (n - 1) or c.w
+  local function span(i)
+    if asBars then return (i - 1) * bw, i * bw end
+    local cx = 3 + (i - 1) * step
+    return math.max(0, cx - step / 2), math.min(c.w, cx + step / 2)
+  end
+  local i = 1
+  while i <= n do
+    if isWeekend(firstDay + (i - 1) * 86400) then
+      local j = i
+      while j < n and isWeekend(firstDay + j * 86400) do
+        j = j + 1
+      end
+      local x0 = span(i)
+      local _, x1 = span(j)
+      rect(c, x0, 1, x1 - x0, c.h - 1, WEEKEND_BAND, 0.04, "BACKGROUND", 1)
+      i = j + 1
+    else
+      i = i + 1
+    end
+  end
+end
+
+--- Fills the bottom x-axis of a daily chart: every day with its weekday and date ("Sat 28") on
+--- 7-day charts (with a small tick under each day, weekends brighter when "Highlight weekends" is
+--- on), or the first and last dates on longer charts (30d).
+---@param c GoldwrightSellChart
+---@param firstDay number UTC midnight of day 1
+---@param n number days shown (7 or 30)
+---@param asBars boolean|nil true when days are drawn as bars instead of line points
+local function setDayAxis(c, firstDay, n, asBars)
+  local T = UI.Tokens()
+  if n == 7 and c.xDays then
+    c.xFirst:SetText("")
+    if c.xMid then c.xMid:SetText("") end
+    c.xLast:SetText("")
+    local hiWeekends = highlightWeekends()
+    local bw = c.w / n
+    local step = (c.w - 6) / (n - 1)
+    for i = 1, 7 do
+      local epoch = firstDay + (i - 1) * 86400
+      local weekend = hiWeekends and isWeekend(epoch)
+      local x = asBars and ((i - 0.5) * bw) or (3 + (i - 1) * step)
+      local l = c.xDays[i]
+      l:ClearAllPoints()
+      if not asBars and i == 1 then
+        l:SetJustifyH("LEFT")
+        l:SetPoint("TOPLEFT", c.plot, "BOTTOMLEFT", 0, -4)
+      elseif not asBars and i == 7 then
+        l:SetJustifyH("RIGHT")
+        l:SetPoint("TOPRIGHT", c.plot, "BOTTOMRIGHT", 0, -4)
+      else
+        l:SetJustifyH("CENTER")
+        l:SetPoint("TOP", c.plot, "BOTTOMLEFT", x, -4)
+      end
+      l:SetText(weekdayDayLabel(epoch))
+      UI.SetColor(l, weekend and T.muted or T.faint)
+      rect(c, x - 0.5, -3, 1, 3, weekend and T.faint or T.line, 1, "BORDER")
+    end
+  else
+    if c.xDays then
+      for i = 1, #c.xDays do
+        c.xDays[i]:SetText("")
+      end
+    end
+    c.xFirst:SetText(dayLabel(firstDay))
+    c.xLast:SetText(dayLabel(firstDay + (n - 1) * 86400))
+  end
 end
 
 --- Shows the chosen chart: its plot and extras when it has something to show, else its message.
@@ -191,6 +333,7 @@ local function drawHistory(itemID)
     local lo, hi = range(w.values, n, ref)
     lo, hi = Chart.Steady(lo, hi, ref)
     local y = Chart.PlotScale(c, lo, hi)
+    drawWeekends(c, w.firstDay, n, not c.useLines)
     dashed(c, y(ref), T.chartRef)
     local pts = {}
     for i = 1, n do
@@ -225,8 +368,7 @@ local function drawHistory(itemID)
     c.ref, c.refLabel = ref, normal and L["Normal, last 7 days"] or L["30-day average"]
     c.hi:SetText(GW.Money(hi))
     c.lo:SetText(GW.Money(lo))
-    c.xFirst:SetText(dayLabel(w.firstDay))
-    c.xLast:SetText(dayLabel(w.firstDay + (n - 1) * 86400))
+    setDayAxis(c, w.firstDay, n, not c.useLines)
     local key = normal and L["%s—|r daily price    %s- -|r normal %s"]
       or L["%s—|r daily price    %s- -|r 30-day average %s"]
     c.below:SetText(
@@ -355,7 +497,7 @@ end
 local function sellTooltip(c, p)
   local row = Chart.TooltipRow
   if c.key == "history" then
-    GameTooltip:SetText(dayLabel(p.day), 1, 1, 1)
+    GameTooltip:SetText(dayTooltipLabel(p.day), 1, 1, 1)
     row(L["Market price"], GW.Money(p.price, true))
     row(c.refLabel, GW.Money(c.ref, true))
     if p.sold then row(string.format(L["You sold %d, each"], p.sold), GW.Money(p.each, true)) end
@@ -427,6 +569,7 @@ function Charts.Create(parent, box)
   for _, f in ipairs({ hist.xFirst, hist.xLast, hist.houses }) do
     hist.extras[#hist.extras + 1] = f
   end
+  addDayLabels(parent, hist)
   hist.toggles = {}
   for i, days in ipairs({ 7, 30 }) do
     local b = UI.NewToggleButton(parent)
@@ -581,8 +724,8 @@ local function dayScale(w, lo, hi)
   local c = mw.chart
   c.hi:SetText(GW.Money(hi))
   c.lo:SetText(GW.Money(lo))
-  c.xFirst:SetText(dayLabel(w.firstDay))
-  c.xLast:SetText(dayLabel(w.firstDay + (mw.days - 1) * 86400))
+  drawWeekends(c, w.firstDay, mw.days, false)
+  setDayAxis(c, w.firstDay, mw.days, false)
   local function x(i) return 3 + (i - 1) / (mw.days - 1) * (c.w - 6) end
   local y = Chart.PlotScale(c, lo, hi)
   return x, y
@@ -610,7 +753,7 @@ local function dayMarks(pts, rows)
   local marks = {}
   for _, p in ipairs(pts) do
     if p.price then
-      p.title, p.rows = dayLabel(p.day), rows(p)
+      p.title, p.rows = dayTooltipLabel(p.day), rows(p)
       marks[#marks + 1] = p
     end
   end
@@ -757,6 +900,7 @@ local function drawDemand()
   end
   top = top * 1.1
   local bw = c.w / mw.days
+  drawWeekends(c, est.firstDay, mw.days, true)
   local function bh(v) return math.max(1, v / top * (c.h - LABEL_PAD - 2)) end
   local marks = {}
   for i = 1, mw.days do
@@ -777,7 +921,7 @@ local function drawDemand()
         y = bh(math.max(e or 0, p or 0)),
         bx = (i - 1) * bw,
         bw = bw,
-        title = dayLabel(est.firstDay + (i - 1) * 86400),
+        title = dayTooltipLabel(est.firstDay + (i - 1) * 86400),
         rows = rows,
       }
     end
@@ -796,8 +940,7 @@ local function drawDemand()
     Chart.Line(c, pts, T.gold)
   end
   c.hi:SetText(string.format(L["%s a day"], GW.Number(math.floor(top + 0.5))))
-  c.xFirst:SetText(dayLabel(est.firstDay))
-  c.xLast:SetText(dayLabel(est.firstDay + (mw.days - 1) * 86400))
+  setDayAxis(c, est.firstDay, mw.days, true)
   c.below:SetText(
     string.format(
       L["%sproven sales|r    %sest. sales|r    %s—|r price"],
@@ -982,7 +1125,7 @@ local function drawTrades()
           dotY = y(each)
         end
       end
-      p.title, p.rows, p.y = dayLabel(p.day), rows, dotY or p.y
+      p.title, p.rows, p.y = dayTooltipLabel(p.day), rows, dotY or p.y
       marks[#marks + 1] = p
     end
   end
@@ -1011,6 +1154,9 @@ local function renderTab()
   mw.words:SetText("")
   UI.SetChip(mw.chip, nil)
   for _, f in ipairs({ c.below, c.note, c.hi, c.lo, c.xFirst, c.xMid, c.xLast }) do
+    f:SetText("")
+  end
+  for _, f in ipairs(c.xDays or {}) do
     f:SetText("")
   end
   DRAW[mw.tab]()
@@ -1096,6 +1242,7 @@ local function buildMarket()
   for _, l in ipairs({ c.xFirst, c.xMid, c.xLast }) do
     c.extras[#c.extras + 1] = l
   end
+  addDayLabels(card, c)
   -- a quiet second line under the key: what "normal range" or "usually" means
   c.note = fs(card, "GameFontDisableSmall", "LEFT")
   c.note:SetPoint("TOPLEFT", box.x, box.y - box.h - 34)
@@ -1177,4 +1324,15 @@ function Charts.Render(itemID, name)
   Chart.ClearHover(hrs)
   drawHistory(itemID)
   drawHours(itemID)
+end
+
+-- Redraw daily charts immediately when "Highlight weekends" (or any chart option) changes.
+if GW.OnOptionsChanged then
+  GW.OnOptionsChanged(function()
+    if hist and current then
+      Chart.ClearHover(hist)
+      drawHistory(current)
+    end
+    if mw and mw.frame:IsShown() then renderTab() end
+  end)
 end

@@ -391,6 +391,11 @@ local function build()
       L["Goldwright's windows, buttons and boxes use ElvUI's style. Takes effect after /reload."]
     )
   end
+  check(
+    L["Highlight weekends"],
+    "highlightWeekends",
+    L["Shade Saturday and Sunday behind the daily charts and make their labels brighter."]
+  )
 
   heading(L["Launcher"])
   local mm =

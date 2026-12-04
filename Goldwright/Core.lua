@@ -109,6 +109,7 @@ GW.DEFAULTS = {
   levelBadLuck = true, -- counts enough 49 times in 50; off: the average
   elvSkin = true, -- with ElvUI running, Goldwright's windows take its look (UI.Skin)
   look = "blizzard", -- Goldwright's own look: "blizzard" (flat, like the game's windows) or "dark" (Skin.lua)
+  highlightWeekends = false, -- shade Saturday and Sunday behind daily charts and brighten their labels (SellCharts.lua, #86)
   -- bait detection (live listings in game; the data pack uses the server's fixed rule)
   bait = true,
   baitShare = 1,
