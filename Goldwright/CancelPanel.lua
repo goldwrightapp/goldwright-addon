@@ -472,7 +472,7 @@ local function build(parent)
     { L["Your price"], 380 },
     { L["Time left"], 500 },
     { L["Status"], 600 },
-    { L["Action"], 832 },
+    { L["Action"], 810 },
   }
   for _, c in ipairs(cols) do
     local f = fs(view, "GameFontDisableSmall", "LEFT")
@@ -506,15 +506,20 @@ local function build(parent)
     row.name:SetWordWrap(false)
     row.price = fs(row, "GameFontHighlight", "LEFT")
     row.price:SetPoint("LEFT", 374, 0)
+    row.price:SetWidth(114)
+    row.price:SetWordWrap(false)
     row.time = fs(row, "GameFontHighlightSmall", "LEFT")
     row.time:SetPoint("LEFT", 494, 0)
+    row.time:SetWidth(94)
+    row.time:SetWordWrap(false)
     row.status = fs(row, "GameFontHighlightSmall", "LEFT")
     row.status:SetPoint("LEFT", 594, 0)
-    row.status:SetWidth(230)
+    row.status:SetWidth(204)
     row.status:SetWordWrap(false)
     row.cancel = UI.NewButton(row)
-    row.cancel:SetSize(130, 22)
-    row.cancel:SetPoint("LEFT", 826, 0)
+    row.cancel:SetSize(158, 22)
+    if not UI.Skinned() then row.cancel:SetNormalFontObject("GameFontHighlightSmall") end
+    row.cancel:SetPoint("LEFT", 804, 0)
     row.cancel:SetScript("OnClick", function()
       if GetTime() - (row.since or 0) < GW.CONFIRM_DELAY then return end -- the row just changed
       cancelRow(row.r)

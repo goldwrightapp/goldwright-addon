@@ -8,10 +8,10 @@ local L = GW.L
 local UI = GW.UI
 local fs, setColor = UI.FontString, UI.SetColor
 
-local W = 440
+local W = 480
 local LINE_H = 24
 local MAX_LINES = 12 -- lines shown before the window scrolls
-local TOP, BOTTOM = 86, 44 -- room above the lines (title, summary) and below them (footer)
+local TOP, BOTTOM = 96, 44 -- room above the lines (title, summary) and below them (footer)
 
 local window -- built on first use
 ---@type { lines: table[], offset: number, at: number, pending?: table }
@@ -70,8 +70,11 @@ local function render()
       row.max:SetShown(not isList)
       row.open:SetShown(isList)
       if isList then
+        row.link = nil
         row.name:SetText(line.list.name)
-        setColor(row.name, UI.GOLD or { 1, 0.82, 0 })
+        setColor(row.name, UI.Tokens().gold)
+        row.name:ClearAllPoints()
+        row.name:SetWidth(W - 28 - 116)
         row.name:SetPoint("LEFT", 4, 0)
       else
         local h = line.hit
@@ -80,6 +83,8 @@ local function render()
         row.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
         row.name:SetText(link or h.entry.name)
         setColor(row.name, UI.WHITE)
+        row.name:ClearAllPoints()
+        row.name:SetWidth(W - 28 - 32 - 226)
         row.name:SetPoint("LEFT", 32, 0)
         row.price:SetText(GW.Money(h.price))
         row.max:SetText(string.format(L["max %s"], GW.Money(h.max)))
@@ -130,12 +135,16 @@ local function create()
     row.icon:SetPoint("LEFT", 6, 0)
     row.name = fs(row, "GameFontHighlight", "LEFT")
     row.name:SetPoint("LEFT", 32, 0)
-    row.name:SetWidth(220)
+    row.name:SetWidth(W - 28 - 32 - 226)
     row.name:SetWordWrap(false)
     row.price = fs(row, "GameFontHighlight", "RIGHT")
-    row.price:SetPoint("RIGHT", -100, 0)
+    row.price:SetPoint("RIGHT", -128, 0)
+    row.price:SetWidth(94)
+    row.price:SetWordWrap(false)
     row.max = fs(row, "GameFontDisableSmall", "RIGHT")
     row.max:SetPoint("RIGHT", -6, 0)
+    row.max:SetWidth(116)
+    row.max:SetWordWrap(false)
     row.open = UI.Button(row, L["Open List"], 100, 20, function()
       local line = row.line
       if not (line and line.kind == "list") then return end

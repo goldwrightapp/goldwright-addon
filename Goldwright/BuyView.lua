@@ -404,6 +404,8 @@ local function buildBuyCard()
   cmp.chip:SetPoint("TOPLEFT", 12, -32)
   cmp.beside = UI.Text(buyCard, "GameFontHighlightSmall", "muted", "LEFT")
   cmp.beside:SetPoint("LEFT", cmp.chip, "RIGHT", 8, 0)
+  cmp.beside:SetWordWrap(false)
+  cmp.colW = aW
   cmp.sells = infoLine(buyCard, 12, -58, L["Sells"])
   cmp.trend = infoLine(buyCard, 12, -76, L["Trend"])
   cmp.cheapest = infoLine(buyCard, 12, -94, L["Cheapest"])
@@ -424,13 +426,14 @@ local function buildBuyCard()
   buyCol = {}
   local cx = aW + bW + 12
   local cW = MC.WIDTH - cx - 12
+  buyCol.colW = cW
   UI.Caption(buyCard, L["Buy"], cx, -10)
   local ql = UI.Text(buyCard, "GameFontNormalSmall", "label", "LEFT")
-  ql:SetPoint("TOPLEFT", cx, -32)
+  ql:SetPoint("TOPLEFT", cx, -25)
   ql:SetText(L["Quantity"])
   buyCol.qty = UI.NewEditBox(buyCard)
-  buyCol.qty:SetSize(56, 20)
-  buyCol.qty:SetPoint("TOPLEFT", cx + 6, -48)
+  buyCol.qty:SetSize(52, 20)
+  buyCol.qty:SetPoint("TOPLEFT", cx + 6, -39)
   buyCol.qty:SetAutoFocus(false)
   buyCol.qty:SetNumeric(true)
   buyCol.qty:SetMaxLetters(6)
@@ -439,7 +442,10 @@ local function buildBuyCard()
   end)
   buyCol.qty:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
   buyCol.under = UI.Button(buyCard, " ", 110, 20, function() GW.BuyView.FillUnderNormal() end)
-  buyCol.under:SetPoint("LEFT", buyCol.qty, "RIGHT", 8, 0)
+  buyCol.under:SetPoint("LEFT", buyCol.qty, "RIGHT", 6, 0)
+  buyCol.underMaxW = cW - 6 - 52 - 6
+  local ufs = buyCol.under:GetFontString()
+  if ufs then ufs:SetWordWrap(false) end
   local function moneyLine(y, label)
     local l = UI.Text(buyCard, "GameFontHighlightSmall", "muted", "LEFT")
     l:SetPoint("TOPLEFT", cx, y)
@@ -449,10 +455,12 @@ local function buildBuyCard()
     v:SetWidth(cW)
     return v
   end
-  buyCol.each = moneyLine(-76, L["Each"])
-  buyCol.total = moneyLine(-94, L["Total"])
+  buyCol.each = moneyLine(-62, L["Each"])
+  buyCol.total = moneyLine(-76, L["Total"])
   buyCol.list = UI.Button(buyCard, L["+ Shopping List"], 120, 20, function() GW.BuyView.ToggleListMenu() end)
-  buyCol.list:SetPoint("TOPLEFT", cx, -114)
+  local lfs = buyCol.list:GetFontString()
+  buyCol.list:SetWidth(math.min(cW, math.max(120, math.ceil((lfs and lfs:GetStringWidth() or 100) + 18))))
+  buyCol.list:SetPoint("TOPLEFT", cx, -92)
   -- which list: every list (greyed when the item is on it already), then New List…
   local c = T().card
   local menu = UI.Flat(CreateFrame("Frame", nil, buyCard), { c[1], c[2], c[3], 0.97 }, T().cardBorder)
@@ -478,11 +486,16 @@ local function buildBuyCard()
   end
   menu:Hide()
   buyCol.menu = menu
-  buyCol.status = UI.Text(buyCard, "GameFontHighlightSmall", "muted", "LEFT")
-  buyCol.status:SetPoint("TOPLEFT", cx, -140)
+  buyCol.status = UI.Text(buyCard, "GameFontDisableSmall", "muted", "LEFT")
+  buyCol.status:SetPoint("TOPLEFT", cx, -115)
   buyCol.status:SetWidth(cW)
   buyCol.button = UI.PrimaryButton(buyCard, L["Buy"], cW, 26, function() GW.BuyView.BuyClick() end)
-  buyCol.button:SetPoint("BOTTOMLEFT", cx, 12)
+  buyCol.button:SetPoint("BOTTOMLEFT", cx, 8)
+  local bfs = buyCol.button:GetFontString()
+  if bfs then
+    bfs:SetWidth(cW - 14)
+    bfs:SetWordWrap(false)
+  end
 end
 
 --- Redraws the bottom card for the looked-up item: today's price against its 7-day normal (the
@@ -520,6 +533,8 @@ function GW.BuyView.Render()
     cmp.beside:SetText(
       pct == 0 and "" or string.format(under and L["%d%% below normal"] or L["%d%% above normal"], pct)
     )
+    local chipW = cmp.chip:GetWidth() or 0
+    cmp.beside:SetWidth(math.max(40, (cmp.colW or 262) - 12 - chipW - 8 - 8))
   end
   cmp.sells:SetText(g and GW.SellRateText(here) or "–")
   local trend = "–"
@@ -618,8 +633,14 @@ function GW.BuyView.RenderBuy()
   local plan = GW.BuyView.Plan()
   local pending = myBuy()
   local n = live and not gear and underNormal()
+  local ufs = buyCol.under:GetFontString()
+  if ufs then ufs:SetWidth(0) end
   buyCol.under:SetText(n and string.format(L["Under Normal: %s"], GW.Number(n)) or L["Under Normal"])
-  buyCol.under:SetWidth(math.ceil(buyCol.under:GetFontString():GetStringWidth()) + 20)
+  local textW = ufs and ((ufs.GetUnboundedStringWidth and ufs:GetUnboundedStringWidth()) or ufs:GetStringWidth()) or 80
+  local maxW = buyCol.underMaxW or 124
+  local uw = math.min(maxW, math.ceil(textW + 18))
+  buyCol.under:SetWidth(uw)
+  if ufs then ufs:SetWidth(uw >= maxW and math.max(20, uw - 10) or 0) end
   buyCol.under:SetEnabled(n and n > 0 or false)
   if live and not gear then
     buyCol.qty:Enable()

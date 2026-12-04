@@ -399,7 +399,7 @@ function Charts.Create(parent, box)
   for i, s in ipairs({ { "hours", L["Best time to post"] }, { "history", L["History"] } }) do
     local b = UI.ToggleButton(parent, s[2], 80, 20)
     local text = b:GetFontString()
-    b:SetWidth(math.floor((text and text:GetStringWidth() or 60) + 22))
+    b:SetWidth(math.ceil((text and text:GetStringWidth() or 60) + 14))
     b:SetPoint("TOPRIGHT", parent, "TOPLEFT", right, box.y + 1)
     right = right - b:GetWidth() - 4
     b.view = s[1]

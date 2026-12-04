@@ -48,7 +48,7 @@ local CRAFT_H, LINE_H, DETAIL_H = 36, 24, 76
 local STEP_ROWS = math.floor(STEP_AREA / LINE_H) + 1 -- row frames: enough for a page of short rows
 local SHOP_X = 6 + STEP_W + 6
 local SHOP_W = INNER_W - SHOP_X - 6
-local MAT_ROWS, MAT_H = 6, 26
+local MAT_ROWS, MAT_H = 6, 28
 local COST_W, COUNT_W = 96, 58 -- money with coin icons needs ~96 px ("36g 44s 57c")
 
 ---@class LevelViewState
@@ -349,6 +349,7 @@ local function drawRow(row, s, skill)
     row.range:SetText(string.format("%d-%d", s.from, s.to))
     local name, icon = recipeInfo(s.spell)
     row.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+    row.name:SetWidth(STEP_W - 100 - 56)
     row.name:SetPoint("TOPLEFT", 100, -4)
     row.name:SetText(name)
     setColor(row.name, done and T.faint or colourAt(GW.RecipeInfo(state.plan.skillLine, s.spell), s.from))
@@ -356,6 +357,7 @@ local function drawRow(row, s, skill)
     row.count:SetText("×" .. (s.safe or s.crafts))
   else
     row.range:SetText(tostring(s.from))
+    row.name:SetWidth(STEP_W - 68 - 12)
     row.name:SetPoint("LEFT", 68, 0)
     if s.kind == "rank" then
       row.name:SetText(rankText(s))
@@ -465,7 +467,7 @@ local function renderShopping()
       end
       row.name:ClearAllPoints()
       if sub then
-        row.name:SetPoint("TOPLEFT", 34, -3)
+        row.name:SetPoint("TOPLEFT", 34, -1)
         row.sub:SetText(sub)
         setColor(row.sub, T[tone])
         row.sub:Show()
@@ -662,14 +664,15 @@ local function buildSummary()
     end)
     view.targets[i] = b
   end
-  view.about = stat(card, L["About"], 356)
-  view.about:SetWidth(104)
-  view.crafts = stat(card, L["Crafts"], 466)
-  view.learn = stat(card, L["To learn"], 520)
+  view.about = stat(card, L["About"], 352)
+  view.about:SetWidth(94)
+  view.crafts = stat(card, L["Crafts"], 450)
+  view.crafts:SetWidth(78)
+  view.learn = stat(card, L["To learn"], 532)
   -- smaller, and two lines when it needs them ("4 patterns, 6 recipes"), clear of Re-plan
   view.learn:SetFontObject("GameFontHighlightSmall")
   setColor(view.learn, T.text) -- a font object brings its own colour
-  view.learn:SetWidth(INNER_W - 12 - 520 - 120)
+  view.learn:SetWidth(INNER_W - 12 - 532 - 116)
   view.learn:SetWordWrap(true)
 
   view.replan = UI.Button(card, L["Re-plan"], 96, 22, function()
@@ -692,6 +695,8 @@ local function buildSummary()
   view.replan:SetScript("OnLeave", function() GameTooltip:Hide() end)
   view.planned = UI.Text(card, "GameFontDisableSmall", "faint", "RIGHT")
   view.planned:SetPoint("TOPRIGHT", -12, -38)
+  view.planned:SetWidth(104)
+  view.planned:SetWordWrap(false)
 end
 
 --- Builds the route card: the rows, the details of an open step, the hint at the foot.
@@ -850,7 +855,7 @@ local function buildShopping(body)
     m.name:SetWidth(SHOP_W - 34 - COST_W - COUNT_W - 14)
     m.name:SetWordWrap(false)
     m.sub = UI.Text(m, "GameFontDisableSmall", "faint", "LEFT")
-    m.sub:SetPoint("BOTTOMLEFT", 34, 2)
+    m.sub:SetPoint("BOTTOMLEFT", 34, 1)
     m.sub:SetWidth(SHOP_W - 34 - COST_W - COUNT_W - 14)
     m.sub:SetWordWrap(false)
     m.counts = fs(m, "GameFontHighlightSmall", "RIGHT")
@@ -876,6 +881,8 @@ local function buildShopping(body)
   view.parts = {}
   local function part(key, label)
     local l = UI.Text(card, "GameFontHighlightSmall", "muted", "LEFT")
+    l:SetWidth(SHOP_W - 24 - COST_W - 16)
+    l:SetWordWrap(false)
     l:SetText(label)
     local v = fs(card, "GameFontHighlightSmall", "RIGHT")
     v:SetWidth(COST_W + 20)

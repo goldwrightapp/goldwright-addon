@@ -1528,18 +1528,19 @@ local function buildListsPage(p)
   p.title:SetText(L["Shopping"])
   p.meta = fs(p, "GameFontDisableSmall", "LEFT")
   p.meta:SetPoint("LEFT", p.title, "RIGHT", 12, 0)
-  p.meta:SetWidth(520)
   p.meta:SetWordWrap(false)
 
   view.listButtons = {}
   --- A list-page button.
   ---@param label string
-  ---@param w number width
+  ---@param w number minimum width
   ---@param always boolean enabled even when there is no list
   ---@param fn function click handler
   ---@return table button
   local function lbtn(label, w, always, fn)
     local b = UI.Button(p, label, w, 22, fn)
+    local bfs = b:GetFontString()
+    b:SetWidth(math.max(w, math.ceil((bfs and bfs:GetStringWidth() or 0) + 20)))
     b.always = always
     view.listButtons[#view.listButtons + 1] = b
     return b
@@ -1554,19 +1555,23 @@ local function buildListsPage(p)
   newList:SetPoint("TOPRIGHT", -12, -5)
   p.check = lbtn(L["Check Watched Lists"], 150, false, function() GW.CheckWatched() end)
   p.check:SetPoint("RIGHT", newList, "LEFT", -6, 0)
+  p.meta:SetPoint("RIGHT", p.check, "LEFT", -8, 0)
   UI.HoverTip(
     p.check,
     L["At the auction house: searches every watched list now. Elsewhere: checks your newest data and lists what is below your max in chat."]
   )
-  lbtn(L["Import"], 100, true, function() showIO("import") end):SetPoint("BOTTOMLEFT", 14, 10)
-  lbtn(L["Export"], 100, false, function() showIO("export") end):SetPoint("BOTTOMLEFT", 120, 10)
+  local imp = lbtn(L["Import"], 100, true, function() showIO("import") end)
+  imp:SetPoint("BOTTOMLEFT", 14, 10)
+  local exp = lbtn(L["Export"], 100, false, function() showIO("export") end)
+  exp:SetPoint("LEFT", imp, "RIGHT", 6, 0)
   -- Items worth carrying to or from Blackwater, to add to a list (GapsView.lua).
-  lbtn(L["Blackwater Gaps"], 140, true, function()
+  local gaps = lbtn(L["Blackwater Gaps"], 140, true, function()
     if GW.OpenGaps then GW.OpenGaps() end
-  end):SetPoint("BOTTOMLEFT", 226, 10)
+  end)
+  gaps:SetPoint("LEFT", exp, "RIGHT", 6, 0)
   p.hint = fs(p, "GameFontDisableSmall", "LEFT")
-  p.hint:SetPoint("BOTTOMLEFT", 380, 15)
-  p.hint:SetWidth(590)
+  p.hint:SetPoint("LEFT", gaps, "RIGHT", 14, 0)
+  p.hint:SetPoint("RIGHT", p, "RIGHT", -14, 0)
 
   for _, c in ipairs({
     { L["Watch"], 12 },
@@ -1786,7 +1791,7 @@ local function buildListPage(p)
   view.back:SetHighlightFontObject("GameFontHighlightLarge")
   view.back:SetText(L["Shopping"])
   local bfs = view.back:GetFontString()
-  view.back:SetSize(math.max(60, (bfs and bfs:GetStringWidth() or 0) + 4), 24)
+  view.back:SetSize(math.max(68, math.ceil((bfs and bfs:GetStringWidth() or 0) + 14)), 24)
   view.back:SetScript("OnClick", showLists)
   UI.HoverTip(view.back, L["Back to your lists"])
   local sep = fs(p, "GameFontDisableLarge", "LEFT")
@@ -1812,6 +1817,7 @@ local function buildListPage(p)
   UI.HoverTip(view.rename, L["Rename"])
   view.progress = fs(p, "GameFontDisableSmall", "LEFT")
   view.progress:SetPoint("LEFT", view.rename, "RIGHT", 12, 0)
+  view.progress:SetWordWrap(false)
 
   view.run = UI.NewButton(p)
   view.run:SetSize(120, 24)
@@ -1826,13 +1832,15 @@ local function buildListPage(p)
   needsAH(view.run)
   view.watch = UI.NewCheckButton(p)
   view.watch:SetSize(24, 24)
-  view.watch:SetPoint("TOPRIGHT", view.run, "TOPLEFT", -110, 0)
   local wt = view.watch.Text or view.watch.text
   if not wt then
     wt = fs(view.watch, "GameFontNormalSmall", "LEFT")
     wt:SetPoint("LEFT", view.watch, "RIGHT", 2, 0)
   end
   wt:SetText(L["Watch prices"])
+  local watchW = math.max(96, math.ceil((wt:GetStringWidth() or 80) + 16))
+  view.watch:SetPoint("TOPRIGHT", view.run, "TOPLEFT", -watchW, 0)
+  view.progress:SetPoint("RIGHT", view.watch, "LEFT", -8, 0)
   view.watch:SetScript("OnClick", function(self)
     local list = selectedList()
     if list then setWatch(list, self:GetChecked() and true or false) end
@@ -2058,6 +2066,8 @@ local function buildListPage(p)
     end)
     row.max = fs(row, "GameFontHighlightSmall", "LEFT")
     row.max:SetPoint("LEFT", 296, 0)
+    row.max:SetWidth(118)
+    row.max:SetWordWrap(false)
     -- Want is editable in place: Enter or clicking away saves it and checks the item again.
     row.want = UI.NewEditBox(row)
     row.want:SetSize(40, 20)

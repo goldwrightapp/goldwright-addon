@@ -557,7 +557,11 @@ local function renderBags()
   end
   panel.bagCaption:SetText(L["Your bags"] .. " · " .. GW.PluralCount(shown, "%s item", "%s items"))
   panel.sortButton:SetText(string.format(L["Sort: %s"], SORT_LABELS[GW.Opt("bagSort")] or SORT_LABELS.value))
-  panel.sortButton:SetWidth(math.ceil(panel.sortButton:GetFontString():GetStringWidth()) + 20)
+  local sortW = math.min(BAGS_W - 96, math.ceil(panel.sortButton:GetFontString():GetStringWidth()) + 20)
+  panel.sortButton:SetWidth(sortW)
+  local capLeft = 12 + (T.captionMark and 11 or 0)
+  panel.bagCaption:SetWidth(math.max(60, BAGS_W - capLeft - sortW - 14))
+  panel.bagCaption:SetWordWrap(false)
   panel.bagWorth:SetText(string.format(L["Worth about %s"], GW.Money(total)))
   if (state.hiddenCount or 0) > 0 then
     panel.hiddenLink:SetText(
@@ -1255,11 +1259,15 @@ local function buildFrame()
   local gear = UI.Button(panel, L["Settings"], 84, 20, function()
     if GW.OpenSettings then GW.OpenSettings() end
   end)
+  local gfs = gear:GetFontString()
+  gear:SetWidth(math.max(84, math.ceil((gfs and gfs:GetStringWidth() or 60) + 20)))
   gear:SetPoint("TOPRIGHT", dark and -38 or -12, dark and -9 or -29)
   -- Your sales record has its own window (SalesView.lua): it doesn't need the auction house.
   local sales = UI.Button(panel, L["Sales"], 70, 20, function()
     if GW.OpenSales then GW.OpenSales() end
   end)
+  local sfs = sales:GetFontString()
+  sales:SetWidth(math.max(70, math.ceil((sfs and sfs:GetStringWidth() or 50) + 20)))
   sales:SetPoint("RIGHT", gear, "LEFT", -4, 0)
   panel.salesButton = sales
   -- With a controller, LB / RB switch tabs while the window is open.
@@ -1411,11 +1419,13 @@ local function buildBags(view)
   foot:SetPoint("BOTTOMLEFT", 1, 44)
   foot:SetPoint("BOTTOMRIGHT", -1, 44)
   foot:SetHeight(1)
-  panel.bagWorth = UI.Text(card, "GameFontHighlightSmall", "faint", "LEFT")
-  panel.bagWorth:SetPoint("BOTTOMLEFT", 12, 26)
   local each = UI.Text(card, "GameFontHighlightSmall", "faint", "RIGHT")
   each:SetPoint("BOTTOMRIGHT", -12, 26)
   each:SetText(L["price per stack"])
+  panel.bagWorth = UI.Text(card, "GameFontHighlightSmall", "faint", "LEFT")
+  panel.bagWorth:SetPoint("BOTTOMLEFT", 12, 26)
+  panel.bagWorth:SetWidth(math.max(80, BAGS_W - 24 - math.ceil(each:GetStringWidth() or 70) - 8))
+  panel.bagWorth:SetWordWrap(false)
   panel.hiddenLink = CreateFrame("Button", nil, card)
   panel.hiddenLink:SetSize(150, 16)
   panel.hiddenLink:SetPoint("BOTTOMLEFT", 10, 6)
@@ -1544,7 +1554,7 @@ local function buildListing(card)
   ql:SetPoint("TOPLEFT", bx, -62)
   ql:SetText(L["Quantity"])
   panel.qty = UI.NewEditBox(col3)
-  panel.qty:SetSize(46, 20)
+  panel.qty:SetSize(44, 20)
   panel.qty:SetPoint("TOPLEFT", bx + 6, -78)
   panel.qty:SetAutoFocus(false)
   panel.qty:SetNumeric(true)
@@ -1569,21 +1579,26 @@ local function buildListing(card)
       enabled = function() return state.sel ~= nil and panel.qty:IsEnabled() end,
     })
   end
-  panel.allButton = UI.Button(col3, L["All"], 38, 20)
-  panel.allButton:SetPoint("LEFT", panel.qty, "RIGHT", 6, 0)
+  panel.allButton = UI.Button(col3, L["All"], 36, 20)
+  panel.allButton:SetPoint("LEFT", panel.qty, "RIGHT", 4, 0)
   panel.allButton:SetScript("OnClick", function()
     if state.sel then panel.qty:SetText(tostring(state.sel.count)) end
   end)
 
-  local dx = bx + 108
+  local dx = bx + 94
   local dl = UI.Text(col3, "GameFontNormalSmall", "label", "LEFT")
   dl:SetPoint("TOPLEFT", dx, -62)
   dl:SetText(L["Duration"])
   panel.durButtons = {}
+  local durX = dx
   for i, d in ipairs(DURATIONS) do
-    local b = UI.ToggleButton(col3, d.label, 36, 20)
+    local b = UI.ToggleButton(col3, d.label, 38, 20)
+    if not UI.Skinned() then b:SetNormalFontObject("GameFontHighlightSmall") end
+    local bw = math.max(36, math.min(46, math.ceil((b:GetFontString() and b:GetFontString():GetStringWidth() or 24) + 12)))
+    b:SetWidth(bw)
     b.idx = d.idx
-    b:SetPoint("TOPLEFT", dx + (i - 1) * 39, -78)
+    b:SetPoint("TOPLEFT", durX, -78)
+    durX = durX + bw + 2
     b:SetScript("OnClick", function()
       setDuration(d.idx)
       recalc()

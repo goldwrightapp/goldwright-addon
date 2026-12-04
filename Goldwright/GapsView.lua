@@ -10,9 +10,9 @@ local fs, setColor = UI.FontString, UI.SetColor
 local GREY = UI.GREY
 
 local W, H = 880, 500
-local ROWS, ROW_H = 13, 26
+local ROWS, ROW_H = 13, 25
 -- column right edges (x from the left of the list)
-local COL = { name = 8, buy = 380, sell = 470, gain = 530, carry = 630, slots = 690, profit = 776 }
+local COL = { name = 8, buy = 344, sell = 434, gain = 492, carry = 602, slots = 656, profit = 752 }
 
 local window -- built on first open
 ---@type {dir: string, rows: GoldwrightGap[], offset: number}
@@ -47,6 +47,10 @@ local function render()
   local homeName = GW.HOUSE_NAMES[home] or ""
   window.toN:SetText(string.format(L["Buy at %s, sell at Blackwater"], homeName))
   window.fromN:SetText(string.format(L["Buy at Blackwater, sell at %s"], homeName))
+  for _, b in ipairs({ window.toN, window.fromN }) do
+    local fsb = b:GetFontString()
+    b:SetWidth(math.max(240, math.ceil((fsb and fsb:GetStringWidth() or 220) + 28)))
+  end
   UI.SetSelected(window.toN, state.dir == "toN")
   UI.SetSelected(window.fromN, state.dir ~= "toN")
   for i, row in ipairs(window.rows) do
@@ -120,7 +124,7 @@ local function create()
   )
   setColor(note, GREY)
 
-  local y0 = -44
+  local y0 = -48
   local function head(text, x, justify)
     local h = fs(view, "GameFontNormalSmall", justify)
     if justify == "RIGHT" then
@@ -162,7 +166,7 @@ local function create()
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
     row.name = fs(row, "GameFontHighlight", "LEFT")
     row.name:SetPoint("LEFT", COL.name + 26, 0)
-    row.name:SetWidth(COL.buy - 110 - COL.name - 26)
+    row.name:SetWidth(COL.buy - 104 - COL.name - 26)
     row.name:SetWordWrap(false)
     local function cell(x, w)
       local c = fs(row, "GameFontHighlightSmall", "RIGHT")
@@ -171,18 +175,19 @@ local function create()
       c:SetWordWrap(false)
       return c
     end
-    row.buy = cell(COL.buy, 104)
-    row.sell = cell(COL.sell, 88)
-    row.gain = cell(COL.gain, 56)
-    row.carry = cell(COL.carry, 106)
-    row.slots = cell(COL.slots, 50)
-    row.profit = cell(COL.profit, 86)
-    row.add = UI.Button(row, L["Add"], 60, 20, function(self)
+    row.buy = cell(COL.buy, 98)
+    row.sell = cell(COL.sell, 86)
+    row.gain = cell(COL.gain, 54)
+    row.carry = cell(COL.carry, 104)
+    row.slots = cell(COL.slots, 48)
+    row.profit = cell(COL.profit, 90)
+    row.add = UI.Button(row, L["Add"], 80, 20, function(self)
       local g = self:GetParent().g
       if not g then return end
       local l = GW.AddGapToList(g)
       GW.Print("%s", string.format(L['%s: %d on "%s".'], (itemInfo(g.item)), g.sure, l.name))
     end)
+    if not UI.Skinned() then row.add:SetNormalFontObject("GameFontHighlightSmall") end
     row.add:SetPoint("RIGHT", -6, 0)
     row:SetScript("OnEnter", function(self)
       local g = self.g

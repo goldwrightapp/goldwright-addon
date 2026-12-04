@@ -97,6 +97,7 @@ local function create()
     L["At the auction house, Goldwright opens beside it: sell through your bags one click at a time, and cancel undercut auctions."],
     L["Run a full scan (Scan tab) now and then: your prices become current to the minute. Right-click the Goldwright button for settings."],
   }
+  welcome.tipRows = {}
   local y = -196
   for i, text in ipairs(tips) do
     local n = fs(body, "GameFontNormalLarge", "CENTER")
@@ -107,6 +108,7 @@ local function create()
     f:SetPoint("TOPLEFT", 52, y)
     f:SetWidth(420)
     f:SetText(text)
+    welcome.tipRows[i] = { n = n, f = f }
     y = y - math.max(36, f:GetStringHeight() + 14)
   end
 
@@ -130,13 +132,26 @@ function GW.ShowWelcome()
   if not welcome then create() end
   local h = GW.House()
   welcome.region:SetText(h.region)
-  local fmt = GoldwrightDB.rulesetOverride and L["%s  |cff9a9aa2(from realm “%s”, set by you)|r"]
-    or L["%s  |cff9a9aa2(from realm “%s”)|r"]
-  welcome.ruleset:SetText(string.format(fmt, h.ruleset, h.realm))
+  if h.realm and h.realm ~= "" then
+    local fmt = GoldwrightDB.rulesetOverride and L["%s  |cff9a9aa2(from realm “%s”, set by you)|r"]
+      or L["%s  |cff9a9aa2(from realm “%s”)|r"]
+    welcome.ruleset:SetText(string.format(fmt, h.ruleset, h.realm))
+  else
+    welcome.ruleset:SetText(h.ruleset)
+  end
   welcome.faction:SetText(GW.HOUSE_NAMES[h.side])
   local text, good = GW.PackStatusText()
   welcome.pack:SetText(text)
   setColor(welcome.pack, good and UI.WHITE or GW.SIGNAL_ORANGE)
+  -- Reflow tips below the data pack status so a multi-line warning never collides with tip #1.
+  local y = math.min(-196, -150 - math.ceil(welcome.pack:GetStringHeight() or 16) - 14)
+  for _, tip in ipairs(welcome.tipRows or {}) do
+    tip.n:ClearAllPoints()
+    tip.n:SetPoint("TOPLEFT", 24, y)
+    tip.f:ClearAllPoints()
+    tip.f:SetPoint("TOPLEFT", 52, y)
+    y = y - math.max(36, (tip.f:GetStringHeight() or 20) + 14)
+  end
   welcome:Show()
 end
 
