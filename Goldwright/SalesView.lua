@@ -434,7 +434,8 @@ function GW.OpenSales()
       window.Inset:SetPoint("BOTTOMRIGHT", -8, 8)
     end
     window.inset = inset
-    window:SetScript("OnHide", function()
+    -- HookScript, not SetScript: UI.Window hooks OnHide for the controller window list.
+    window:HookScript("OnHide", function()
       if view and view:GetParent() == inset then view:Hide() end
     end)
   end

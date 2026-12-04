@@ -572,6 +572,9 @@ local function createPanel()
     b:SetPoint("TOPLEFT", panel, "BOTTOMLEFT", 12 + (i - 1) * 114, 2)
     panel.tabs[i] = b
   end
+  if GW.Gamepad and GW.Gamepad.Tabs then
+    GW.Gamepad.Tabs(panel, function() showTab(currentTab() == "level" and "recipes" or "level") end)
+  end
 
   -- recipe list (CRAFT-1) -----------------------------------------------------
   panel.rows = {}
@@ -707,8 +710,28 @@ local function createPanel()
   panel.status = fs(panel, "GameFontDisableSmall", "LEFT")
   panel.status:SetPoint("BOTTOMLEFT", 14, 10)
 
-  panel:SetScript("OnShow", onShow)
+  -- HookScript, not SetScript: UI.Window hooks OnShow too (raise, controller window list).
+  panel:HookScript("OnShow", onShow)
   panel:SetScript("OnDragStop", function(self) onDragStop(self) end)
+  if GW.Gamepad and GW.Gamepad.Jump then
+    local function jumpUp()
+      if currentTab() == "level" then
+        local lv = GW.LevelView and GW.LevelView.Debug and GW.LevelView.Debug()
+        if lv and lv.steps then
+          for i = #lv.steps, 1, -1 do
+            if lv.steps[i]:IsVisible() then return lv.steps[i] end
+          end
+        end
+        return lv and lv.replan and lv.replan:IsVisible() and lv.replan or nil
+      end
+      for i = #panel.rows, 1, -1 do
+        if panel.rows[i]:IsVisible() then return panel.rows[i] end
+      end
+      return panel.sortProfit:IsVisible() and panel.sortProfit or nil
+    end
+    GW.Gamepad.Jump(panel.tabs[1], "UP", jumpUp)
+    GW.Gamepad.Jump(panel.tabs[2], "UP", jumpUp)
+  end
   GW.OnOptionsChanged(function()
     if panel:IsShown() then refresh() end
   end)

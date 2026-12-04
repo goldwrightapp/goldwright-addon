@@ -438,6 +438,29 @@ local function buildBuyCard()
     if user then GW.BuyView.QuantityChanged() end
   end)
   buyCol.qty:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  if GW.Gamepad and GW.Gamepad.Adjustable then
+    GW.Gamepad.Adjustable(buyCol.qty, {
+      get = function()
+        local n = tonumber(buyCol.qty:GetText() or "")
+        return n and n > 0 and math.floor(n) or 0
+      end,
+      set = function(n)
+        buyCol.qty:SetText(n > 0 and tostring(n) or "")
+        GW.BuyView.QuantityChanged()
+      end,
+      step = 1,
+      min = function() return 1 end,
+      max = function()
+        local st = current()
+        local total = 0
+        for _, x in ipairs(st.stats and st.stats.sorted or {}) do
+          if not x.own then total = total + (x.qty or 0) end
+        end
+        return total > 0 and total or 9999
+      end,
+      enabled = function() return buyCol.qty:IsEnabled() end,
+    })
+  end
   buyCol.under = UI.Button(buyCard, " ", 110, 20, function() GW.BuyView.FillUnderNormal() end)
   buyCol.under:SetPoint("LEFT", buyCol.qty, "RIGHT", 8, 0)
   local function moneyLine(y, label)
@@ -845,6 +868,31 @@ function GW.BuyView.Show(parent)
     view:SetAllPoints()
     buildLookup()
     buildBuyCard()
+    -- B on a controller (and Escape) closes the "+ Shopping List" menu before hiding the window.
+    local win = GW.panel
+    if win then
+      local before = win.goBack
+      win.goBack = function()
+        if view:IsVisible() and buyCol and buyCol.menu and buyCol.menu:IsShown() then
+          buyCol.menu:Hide()
+          return true
+        end
+        return before and before() or false
+      end
+      local tab
+      for _, b in ipairs(win.tabButtons or {}) do
+        if b.key == "buy" then tab = b end
+      end
+      if tab and GW.Gamepad and GW.Gamepad.Jump then
+        GW.Gamepad.Jump(tab, "DOWN", function()
+          if not view:IsVisible() then return nil end
+          for _, r in ipairs(recentRows or {}) do
+            if r:IsVisible() then return r end
+          end
+          return buyCol and buyCol.list
+        end)
+      end
+    end
   end
   view:Show()
   MC.Attach(view, function() GW.BuyView.Render() end, MC.LIST_W + 14, MC.HEIGHT)
