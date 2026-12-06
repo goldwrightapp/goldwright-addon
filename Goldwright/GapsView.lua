@@ -102,6 +102,13 @@ local function create()
     render()
   end)
   window.fromN:SetPoint("LEFT", window.toN, "RIGHT", 4, 0)
+  if GW.Gamepad and GW.Gamepad.Tabs then
+    GW.Gamepad.Tabs(window, function()
+      state.dir = state.dir == "toN" and "fromN" or "toN"
+      load()
+      render()
+    end)
+  end
 
   local inset = window.Inset or window
   if window.Inset then
@@ -218,6 +225,13 @@ local function create()
       GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    -- Show the item & carry tooltip when the controller focuses the row's Add button too.
+    -- HookScript, not SetScript: skins (ElvUI / EllesmereUI) hook OnEnter / OnLeave for button hover.
+    row.add:HookScript("OnEnter", function()
+      local enter = row:GetScript("OnEnter")
+      if enter then enter(row) end
+    end)
+    row.add:HookScript("OnLeave", function() GameTooltip:Hide() end)
     window.rows[i] = row
   end
   window.empty = fs(view, "GameFontDisable", "CENTER")

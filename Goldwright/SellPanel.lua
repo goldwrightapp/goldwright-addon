@@ -1265,6 +1265,15 @@ local function buildFrame()
   -- With a controller, LB / RB switch tabs while the window is open.
   panel.stepTab = stepTab
   if GW.Gamepad and GW.Gamepad.Tabs then GW.Gamepad.Tabs(panel, stepTab) end
+  if GW.Gamepad and GW.Gamepad.Jump and panel.tabButtons[1] then
+    GW.Gamepad.Jump(panel.tabButtons[1], "DOWN", function()
+      if not (panel.sellView and panel.sellView:IsVisible()) then return nil end
+      for _, r in ipairs(panel.rows or {}) do
+        if r:IsVisible() then return r end
+      end
+      return panel.sortButton
+    end)
+  end
 
   panel.status = UI.Text(panel, "GameFontDisableSmall", "faint", "LEFT")
   panel.status:SetPoint("BOTTOMLEFT", 14, 9)

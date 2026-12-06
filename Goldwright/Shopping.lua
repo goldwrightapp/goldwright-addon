@@ -1876,6 +1876,15 @@ local function buildListPage(p)
   view.addMax = box(120, 398, L["Max price"], L["75c, 2g or 80%"])
   view.addWant = box(60, 536, L["Want"], "20")
   view.addWant:SetNumeric(true)
+  if GW.Gamepad and GW.Gamepad.Adjustable then
+    GW.Gamepad.Adjustable(view.addWant, {
+      get = function() return tonumber(view.addWant:GetText()) or 0 end,
+      set = function(n) view.addWant:SetText(n > 0 and tostring(n) or "") end,
+      step = 1,
+      min = function() return 0 end,
+      max = function() return 9999 end,
+    })
+  end
   view.add = UI.Button(p, L["Add Item"], 100, 22)
   view.add:SetPoint("TOPLEFT", 608, -52)
   --- Adds the typed item to the open list, clears the boxes and checks the new entry.
@@ -2075,6 +2084,21 @@ local function buildListPage(p)
       setWant(row.e, self:GetText())
       render()
     end)
+    if GW.Gamepad and GW.Gamepad.Adjustable then
+      GW.Gamepad.Adjustable(row.want, {
+        get = function() return row.e and row.e.want or 0 end,
+        set = function(n)
+          local txt = n > 0 and tostring(n) or ""
+          row.want:SetText(txt)
+          setWant(row.e, txt)
+          render()
+        end,
+        step = 1,
+        min = function() return 0 end,
+        max = function() return 9999 end,
+        enabled = function() return row.e ~= nil end,
+      })
+    end
     row.found = fs(row, "GameFontHighlightSmall", "LEFT")
     row.found:SetPoint("LEFT", 472, 0)
     row.found:SetWidth(290)
@@ -2154,6 +2178,23 @@ local function build(parent)
       f:HookScript("OnHide", sync)
     end
     sync()
+    local tab
+    for _, b in ipairs(win.tabButtons or {}) do
+      if b.key == "shopping" then tab = b end
+    end
+    if tab and GW.Gamepad and GW.Gamepad.Jump then
+      GW.Gamepad.Jump(tab, "DOWN", function()
+        if not view:IsVisible() then return nil end
+        if view.listPage:IsShown() then
+          if view.run and view.run:IsEnabled() then return view.run end
+          return view.back
+        end
+        for _, r in ipairs(view.listRows or {}) do
+          if r:IsVisible() and r.open then return r.open end
+        end
+        return view.listButtons and view.listButtons[1]
+      end)
+    end
   end
 end
 

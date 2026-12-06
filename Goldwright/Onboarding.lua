@@ -118,7 +118,8 @@ local function create()
   end)
   settings:SetPoint("RIGHT", ok, "LEFT", -8, 0)
   welcome:Hide() -- new frames start shown; hide before the OnHide below can mark it as seen
-  welcome:SetScript("OnHide", function() GoldwrightDB.welcomed = WELCOME_VERSION end)
+  -- HookScript, not SetScript: UI.Window hooks OnHide for the controller window list.
+  welcome:HookScript("OnHide", function() GoldwrightDB.welcomed = WELCOME_VERSION end)
 end
 
 --- Shows the welcome panel with the detected house and the data pack status (not in combat).

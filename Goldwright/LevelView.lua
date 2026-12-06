@@ -835,9 +835,14 @@ local function buildShopping(body)
     GW.Gamepad.ScrollList(mats, function() return view.mats end, function() return state.matOffset end)
   end -- the D-pad scrolls it too (#57)
   for i = 1, MAT_ROWS do
-    local m = CreateFrame("Frame", nil, mats)
+    -- A Button (not Frame), so the controller's cursor reaches material rows, shows tooltips and
+    -- scrolls the list with Gamepad.ScrollList (#57).
+    local m = CreateFrame("Button", nil, mats)
     m:SetSize(SHOP_W - 2, MAT_H)
     m:SetPoint("TOPLEFT", 0, -(i - 1) * MAT_H)
+    local lit = m:CreateTexture(nil, "HIGHLIGHT")
+    lit:SetAllPoints()
+    lit:SetColorTexture(T.hover[1], T.hover[2], T.hover[3], T.hover[4])
     local line = UI.Rule(m, "rowLine")
     line:SetPoint("TOPLEFT")
     line:SetPoint("TOPRIGHT")

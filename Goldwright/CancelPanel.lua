@@ -526,6 +526,13 @@ local function build(parent)
       GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    -- Show the auction's item tooltip when the controller focuses its Cancel button too.
+    -- HookScript, not SetScript: skins (ElvUI / EllesmereUI) hook OnEnter / OnLeave for button hover.
+    row.cancel:HookScript("OnEnter", function()
+      local enter = row:GetScript("OnEnter")
+      if enter then enter(row) end
+    end)
+    row.cancel:HookScript("OnLeave", function() GameTooltip:Hide() end)
     view.rows[i] = row
   end
 
@@ -546,6 +553,20 @@ local function build(parent)
   view.next = UI.Button(view, L["Cancel Next Undercut"], 220, 26)
   view.next:SetPoint("BOTTOMRIGHT", -12, 10)
   view.next:SetScript("OnClick", GW.CancelNextUndercut)
+
+  local tab
+  for _, b in ipairs(GW.panel and GW.panel.tabButtons or {}) do
+    if b.key == "cancel" then tab = b end
+  end
+  if tab and GW.Gamepad and GW.Gamepad.Jump then
+    GW.Gamepad.Jump(tab, "DOWN", function()
+      if not view:IsVisible() then return nil end
+      for _, r in ipairs(view.rows or {}) do
+        if r:IsVisible() and r.cancel and r.cancel:IsVisible() and r.cancel:IsEnabled() then return r.cancel end
+      end
+      return refresh
+    end)
+  end
 end
 
 ---------------------------------------------------------------------------

@@ -74,8 +74,23 @@ function Gamepad.Add(frame)
     end
     return true
   end
+  -- Track which Goldwright window has the controller focus (LT / RT) so LB / RB switch that window's tabs.
+  local prevFocus = frame.FocusGamepad
+  frame.FocusGamepad = function(...)
+    Gamepad.focused = rec
+    if Gamepad.SyncTabKeys then Gamepad.SyncTabKeys() end
+    if prevFocus then return prevFocus(...) end
+  end
   -- The triggers moved the controller to another window: a number being changed is kept.
-  frame.UnfocusGamepad = function() Gamepad.EndEdit(false) end
+  local prevUnfocus = frame.UnfocusGamepad
+  frame.UnfocusGamepad = function(...)
+    Gamepad.EndEdit(false)
+    if Gamepad.focused == rec then
+      Gamepad.focused = nil
+      if Gamepad.SyncTabKeys then Gamepad.SyncTabKeys() end
+    end
+    if prevUnfocus then return prevUnfocus(...) end
+  end
   Gamepad.Schedule()
   return "added"
 end
@@ -95,6 +110,7 @@ function Gamepad.Update()
       manager:FrameShown(rec.frame)
     elseif not want and rec.listed and not blocked then
       rec.listed = false
+      if Gamepad.focused == rec then Gamepad.focused = nil end
       manager:FrameHidden(rec.frame)
     end
     if rec.listed then listed = listed + 1 end
@@ -109,6 +125,7 @@ end
 --- under the restriction the game refuses to take one out. Returns how many left.
 ---@return number left
 function Gamepad.LeaveForCombat()
+  Gamepad.focused = nil
   if Gamepad.ReleaseTabKeys then Gamepad.ReleaseTabKeys() end
   if not Gamepad.on then return 0 end
   local manager = GamepadMode.FrameControlsManager
@@ -298,38 +315,20 @@ local function shownRange(rows)
   return first, last
 end
 
---- The row `b` is, or is in, and the key `b` has in that row (a button inside a row frame).
+--- The row `b` is, or is in, and the key (and optional nested subkey, e.g. Shopping's row.icons[k])
+--- `b` has in that row.
 local function rowOf(rows, b)
   for i, row in ipairs(rows) do
     if row == b then return i end
     for k, v in pairs(row) do
       if v == b then return i, k end
+      if type(v) == "table" and not v.GetObjectType then
+        for sk, sv in pairs(v) do
+          if sv == b then return i, k, sk end
+        end
+      end
     end
   end
-end
-
---- Up / down from `b`: nil to let the game move the cursor as usual, or where it goes after the
---- list scrolled one step (`b` itself: true, it stays).
-local function edgeStep(rec, b, dir)
-  local rows = rec.rows()
-  local i, key = rowOf(rows, b)
-  if not i then return nil end
-  local first, last = shownRange(rows)
-  if i ~= (dir > 0 and last or first) then return nil end
-  local wheel = rec.list:GetScript("OnMouseWheel")
-  local before = rec.offset()
-  if wheel then wheel(rec.list, -dir) end
-  if rec.offset() == before then return nil end -- the end of the list: leave it as usual
-  first, last = shownRange(rows)
-  local row = rows[dir > 0 and last or first]
-  local target = row and (key and row[key] or row)
-  if not target or target == b then return true end
-  -- The list just moved its rows (sorted by Category the next item can sit in another row). The
-  -- game skips a button whose position isn't worked out yet (IsRectValid) and the cursor would stay
-  -- behind: asking for the position works it out now.
-  if target.GetRect then target:GetRect() end
-  if target.IsRectValid and not target:IsRectValid() then return true end
-  return target
 end
 
 --- The buttons in a frame, itself included (the cursor stops on buttons).
@@ -339,6 +338,63 @@ local function buttonsOf(frame, out)
     buttonsOf(child, out)
   end
   return out
+end
+
+--- Whether a widget is a visible, enabled Button that SmartNavigation can focus.
+local function focusableButton(btn)
+  return btn
+    and btn.IsObjectType
+    and btn:IsObjectType("Button")
+    and btn:IsShown()
+    and (not btn.IsEnabled or btn:IsEnabled())
+end
+
+--- Up / down from `b`: nil to let the game move the cursor as usual, or where it goes after the
+--- list scrolled one step (`b` itself: true, it stays).
+local function edgeStep(rec, b, dir)
+  local rows = rec.rows()
+  local i, key, subkey = rowOf(rows, b)
+  if not i then return nil end
+  local first, last = shownRange(rows)
+  if i ~= (dir > 0 and last or first) then return nil end
+  local wheel = rec.list:GetScript("OnMouseWheel")
+  local before = rec.offset()
+  if wheel then wheel(rec.list, -dir) end
+  if rec.offset() == before then return nil end -- the end of the list: leave it as usual
+  first, last = shownRange(rows)
+  local edge = dir > 0 and last or first
+  local row = edge and rows[edge]
+  local target = row and (subkey and row[key] and row[key][subkey] or (key and row[key]) or row)
+  if not focusableButton(target) then
+    target = nil
+    if first and last then
+      -- Scan from the new edge row inward so a scrolled-in non-interactive row (e.g. Sold in
+      -- CancelPanel, list header in WatchView) never strands the cursor on a hidden button.
+      local startIdx = dir > 0 and last or first
+      local stopIdx = dir > 0 and first or last
+      local stepDir = dir > 0 and -1 or 1
+      for ri = startIdx, stopIdx, stepDir do
+        local r = rows[ri]
+        if r and r:IsShown() then
+          for _, cand in ipairs(buttonsOf(r, {})) do
+            if focusableButton(cand) then
+              target = cand
+              break
+            end
+          end
+        end
+        if target then break end
+      end
+    end
+  end
+  if not target then return nil end -- no focusable button left in the visible slice: let SmartNavigation leave
+  if target == b then return true end
+  -- The list just moved its rows (sorted by Category the next item can sit in another row). The
+  -- game skips a button whose position isn't worked out yet (IsRectValid) and the cursor would stay
+  -- behind: asking for the position works it out now.
+  if target.GetRect then target:GetRect() end
+  if target.IsRectValid and not target:IsRectValid() then return true end
+  return target
 end
 
 --- Sets the up / down overrides on a list's row buttons. Returns whether the game took them.
@@ -490,12 +546,15 @@ local function ensureTabButtons()
   end
 end
 
---- Binds LB / RB to the first open window with tabs, or releases them. Out of combat only.
+--- Binds LB / RB to the focused open window with tabs (else the last listed one), or releases them.
+--- Out of combat only.
 local function syncTabKeys()
   if not tabOwner or Gamepad.combat or restricted() then return end
-  local want
-  for _, rec in ipairs(Gamepad.windows) do
-    if rec.tabs and rec.listed then want = rec end
+  local want = Gamepad.focused and Gamepad.focused.tabs and Gamepad.focused.listed and Gamepad.focused or nil
+  if not want then
+    for _, rec in ipairs(Gamepad.windows) do
+      if rec.tabs and rec.listed then want = rec end
+    end
   end
   if want == tabRec then return end
   ClearOverrideBindings(tabOwner)
@@ -603,6 +662,8 @@ if Gamepad.Available() then
       end
       -- Leaving the gamepad style, the game forgets its window list itself.
       if not Gamepad.on then
+        Gamepad.focused = nil
+        Gamepad.ReleaseTabKeys()
         for _, rec in ipairs(Gamepad.windows) do
           rec.listed = false
         end
