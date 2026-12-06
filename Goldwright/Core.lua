@@ -77,6 +77,7 @@ GW.DEFAULTS = {
   ttBlackwater = true,
   ttBetter = true, -- "another house pays more" hints: tooltip, Sell tab bag tags, Crafting panel
   ttVendor = true,
+  ttDisenchant = true, -- "Disenchant value" on gear (Tooltip.lua, #85)
   ttNoData = false, -- "No auction data yet" line for items we know nothing about
   ttSales = true, -- "You sold 34 · last 4s 90c each" (expanded view, Ledger.lua)
   ttBought = true, -- "You bought 40, last at Blackwater  5s 10c" (expanded view, Ledger.lua, #63)
@@ -109,6 +110,7 @@ GW.DEFAULTS = {
   levelBadLuck = true, -- counts enough 49 times in 50; off: the average
   elvSkin = true, -- with ElvUI running, Goldwright's windows take its look (UI.Skin)
   look = "blizzard", -- Goldwright's own look: "blizzard" (flat, like the game's windows) or "dark" (Skin.lua)
+  chartWeekends = false, -- "Highlight weekends": Saturday and Sunday shaded on daily charts (SellCharts.lua, #86)
   -- bait detection (live listings in game; the data pack uses the server's fixed rule)
   bait = true,
   baitShare = 1,
@@ -1117,7 +1119,11 @@ SlashCmdList.GOLDWRIGHT = function(raw)
   local h = GW.House()
   if cmd == "status" or cmd == "" then
     local pack = GW.Pack()
-    GW.Print(L['%s · %s · %s (realm "%s").'], h.region, h.ruleset, GW.HOUSE_NAMES[h.side], h.realm)
+    if (h.realm or "") == "" then -- WoW Forever hides the realm name (goldwright-addon #83)
+      GW.Print("%s.", table.concat({ h.region, h.ruleset, GW.HOUSE_NAMES[h.side] }, GW.SEP))
+    else
+      GW.Print(L['%s · %s · %s (realm "%s").'], h.region, h.ruleset, GW.HOUSE_NAMES[h.side], h.realm)
+    end
     if pack then
       GW.Print(
         L["Data pack %s %s: snapshot %s, built %s."],

@@ -16,9 +16,30 @@ local _, GW = ...
 GW.LOCALE = GetLocale and GetLocale() or "enUS"
 if GW.LOCALE == "enGB" then GW.LOCALE = "enUS" end
 
+--- Symbols the client's game font can't draw (it shows an empty box instead), per language, with
+--- what to show in their place (goldwright-addon #82). Checked in game with /gwdev glyphs.
+local GLYPH_FIXES = {}
+local glyphFixes = GLYPH_FIXES[GW.LOCALE]
+
+--- The text with every symbol the client's font can't draw replaced; unchanged for most languages.
+---@param s string
+---@return string
+function GW.Glyphs(s)
+  if not glyphFixes or type(s) ~= "string" then return s end
+  for from, to in pairs(glyphFixes) do
+    s = s:gsub(from, to)
+  end
+  return s
+end
+
+--- The separator dot between parts of a line, and the same with a space each side:
+--- table.concat(parts, GW.SEP).
+GW.DOT = GW.Glyphs("\194\183")
+GW.SEP = " " .. GW.DOT .. " "
+
 --- Translated text by English text; unknown keys return the English text itself.
 GW.L = setmetatable({}, {
-  __index = function(_, key) return key end,
+  __index = function(_, key) return GW.Glyphs(key) end,
 })
 
 --- Adds translations for one language (called by the Locale_<code>.lua files).
@@ -29,7 +50,7 @@ function GW.Translate(locale, texts)
   for _, code in ipairs(codes) do
     if code == GW.LOCALE then
       for en, tr in pairs(texts) do
-        if type(tr) == "string" and tr ~= "" then rawset(GW.L, en, tr) end
+        if type(tr) == "string" and tr ~= "" then rawset(GW.L, en, GW.Glyphs(tr)) end
       end
       return
     end
@@ -62,7 +83,7 @@ local function englishRule(n) return n == 1 and 1 or 2 end
 local function pluralForm(n, one, other)
   local key = one .. "|" .. other
   local forms = {}
-  for form in (rawget(GW.L, key) or key):gmatch("[^|]+") do
+  for form in (rawget(GW.L, key) or GW.Glyphs(key)):gmatch("[^|]+") do
     forms[#forms + 1] = form
   end
   local rule = rawget(GW.L, key) and PLURAL_RULES[GW.LOCALE] or englishRule

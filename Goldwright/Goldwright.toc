@@ -12,7 +12,7 @@
 ## Notes-zhCN: WoW Forever 拍卖行价格。
 ## Notes-zhTW: WoW Forever 拍賣場價格。
 ## Author: Goldwright
-## Version: 0.7.13
+## Version: 0.7.14
 ## OptionalDeps: ElvUI, EllesmereUI
 ## SavedVariables: GoldwrightDB, GoldwrightScans
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
@@ -48,6 +48,7 @@ ItemNames.lua
 DisenchantData.lua
 Disenchant.lua
 Tooltip.lua
+API.lua
 Chart.lua
 SellCharts.lua
 MarketCard.lua

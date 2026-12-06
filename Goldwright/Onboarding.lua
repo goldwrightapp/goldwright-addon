@@ -130,9 +130,16 @@ function GW.ShowWelcome()
   if not welcome then create() end
   local h = GW.House()
   welcome.region:SetText(h.region)
-  local fmt = GoldwrightDB.rulesetOverride and L["%s  |cff9a9aa2(from realm “%s”, set by you)|r"]
-    or L["%s  |cff9a9aa2(from realm “%s”)|r"]
-  welcome.ruleset:SetText(string.format(fmt, h.ruleset, h.realm))
+  if (h.realm or "") == "" then
+    -- WoW Forever hides the realm name (goldwright-addon #83): no empty quotes.
+    welcome.ruleset:SetText(
+      GoldwrightDB.rulesetOverride and (h.ruleset .. "  |cff9a9aa2" .. L["(set by you)"] .. "|r") or h.ruleset
+    )
+  else
+    local fmt = GoldwrightDB.rulesetOverride and L["%s  |cff9a9aa2(from realm “%s”, set by you)|r"]
+      or L["%s  |cff9a9aa2(from realm “%s”)|r"]
+    welcome.ruleset:SetText(string.format(fmt, h.ruleset, h.realm))
+  end
   welcome.faction:SetText(GW.HOUSE_NAMES[h.side])
   local text, good = GW.PackStatusText()
   welcome.pack:SetText(text)

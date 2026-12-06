@@ -267,6 +267,11 @@ local function build()
   table.insert(controls, function() stackNote:SetText(keyText(STACK_KEY, STACK_NOKEY)) end)
   check(L["Vendor comparison"], "ttVendor")
   check(
+    L["Disenchant value"],
+    "ttDisenchant",
+    L["What disenchanting gear gives on average at this auction house's normal prices."]
+  )
+  check(
     L["Your sales (expanded view)"],
     "ttSales",
     L["What you sold of the item, your last price and how much of yours sold, from your auction mail."]
@@ -383,6 +388,12 @@ local function build()
     function() UI.ApplyWindowScale() end
   )
   note(L["Takes effect after /reload. With ElvUI or EllesmereUI, their look comes first."], 20)
+  -- #86: off by default
+  check(
+    L["Highlight weekends"],
+    "chartWeekends",
+    L["A light band behind Saturday and Sunday on the daily price charts, to spot weekly patterns."]
+  )
   -- Only with ElvUI installed: Goldwright's windows take ElvUI's look (UI.Skin in UI.lua).
   if type(ElvUI) == "table" then
     check(
@@ -412,9 +423,15 @@ local function build()
   table.insert(controls, function()
     local h = GW.House()
     local override = GoldwrightDB and GoldwrightDB.rulesetOverride
-    local fmt = override and L["%s · %s · %s  |cff9a9aa2(realm “%s”, ruleset set by you)|r"]
-      or L["%s · %s · %s  |cff9a9aa2(realm “%s”)|r"]
-    house:SetText(string.format(fmt, h.region, h.ruleset, GW.HOUSE_NAMES[h.side], h.realm))
+    if (h.realm or "") == "" then
+      -- WoW Forever hides the realm name (goldwright-addon #83): no empty quotes.
+      local text = table.concat({ h.region, h.ruleset, GW.HOUSE_NAMES[h.side] }, GW.SEP)
+      house:SetText(override and (text .. "  |cff9a9aa2" .. L["(ruleset set by you)"] .. "|r") or text)
+    else
+      local fmt = override and L["%s · %s · %s  |cff9a9aa2(realm “%s”, ruleset set by you)|r"]
+        or L["%s · %s · %s  |cff9a9aa2(realm “%s”)|r"]
+      house:SetText(string.format(fmt, h.region, h.ruleset, GW.HOUSE_NAMES[h.side], h.realm))
+    end
     local pack = GW.Pack()
     if pack then
       packLine:SetText(

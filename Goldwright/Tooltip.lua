@@ -1,5 +1,6 @@
 --- Item tooltip lines (TT-1..TT-9), added to the game's own tooltip. Default: "Goldwright · Min price",
---- how it sells, a buy / sell signal when notable and one line per other house; holding the expand key
+--- how it sells, a buy / sell signal when notable, what disenchanting gear is worth (#85) and one
+--- line per other house; holding the expand key
 --- (Shift by default) adds the averages, your sales, listings and the data age below. Reads only our own stored data and the client's
 --- item cache: never asks the server for anything.
 local _, GW = ...
@@ -110,16 +111,17 @@ end
 ---@field anySuffix boolean|nil the numbers are for all suffixes together (base id of suffix gear)
 ---@field info { vendor: number, bindType: number? }|nil client item info
 
---- Everything about an item that doesn't change between two hovers. Keys: suffix gear tries the
---- exact "id:bonus..." key first (the pack sorts bonus ids the same way), then each single bonus id
---- and the link's suffix field; with none of them in the pack, the base id = all suffixes together.
+--- The pack key and data for an item link, the way the tooltip finds them (also GoldwrightAPI, #92).
+--- Keys: suffix gear tries the exact "id:bonus..." key first (the pack sorts bonus ids the same
+--- way), then each single bonus id and the link's suffix field; with none of them in the pack, the
+--- base id = all suffixes together.
 ---@param link string|nil item link
 ---@param fallbackID number|nil item id when the link can't be parsed
----@return GoldwrightTooltipModel|nil model nil without an item id
-local function itemModel(link, fallbackID)
-  local ck = link or fallbackID
-  local m = cache[ck]
-  if m ~= nil then return m end
+---@return number|nil id nil without an item id
+---@return number|string|nil key the pack key that matched (or the base id)
+---@return table<string, GoldwrightItemSide>|nil data GW.ItemData result
+---@return boolean|nil anySuffix the numbers are for all suffixes together
+function GW.ItemKey(link, fallbackID)
   local id, bonus, suffix = parseLink(link)
   if not id then
     id, bonus, suffix = fallbackID, {}, 0
@@ -147,6 +149,19 @@ local function itemModel(link, fallbackID)
     key, data = id, GW.ItemData(id)
     anySuffix = data ~= nil and (#bonus > 0 or suffix ~= 0) and isGear(id)
   end
+  return id, key, data, anySuffix
+end
+
+--- Everything about an item that doesn't change between two hovers.
+---@param link string|nil item link
+---@param fallbackID number|nil item id when the link can't be parsed
+---@return GoldwrightTooltipModel|nil model nil without an item id
+local function itemModel(link, fallbackID)
+  local ck = link or fallbackID
+  local m = cache[ck]
+  if m ~= nil then return m end
+  local id, key, data, anySuffix = GW.ItemKey(link, fallbackID)
+  if not id then return nil end
   local info = cachedInfo(id)
   -- The name as the client shows it (sales are recorded by name, from the invoices).
   local name = link and link:match("|h%[(.-)%]|h") or (info and info.name)
@@ -257,6 +272,60 @@ local function money(copper) return GW.Money(copper, true) end
 -- Lines
 ---------------------------------------------------------------------------
 
+--- An item's name from the client cache, else "Item 1234".
+---@param itemID number
+---@return string
+local function itemName(itemID)
+  local name = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(itemID)
+  if not name then
+    local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    name = getInfo and getInfo(itemID)
+  end
+  return name or string.format(L["Item %s"], itemID)
+end
+
+--- What disenchanting the tooltip's item is worth at the house (goldwright-addon #85): the same
+--- value as the Crafting panel's (Disenchant.lua). Nil when the setting is off or the item can't be
+--- disenchanted.
+---@param m GoldwrightTooltipModel
+---@param h GoldwrightHouse
+---@return GoldwrightDisenchantValue|nil
+local function disenchantOf(m, h)
+  if not GW.Opt("ttDisenchant") or not GW.DisenchantValue then return nil end
+  return GW.DisenchantValue(m.id, h.side)
+end
+
+--- The Disenchant value line, with the other prices: the average worth of disenchanting one at the
+--- house's normal prices. Only when at least one material has a price.
+---@param tt table tooltip
+---@param m GoldwrightTooltipModel
+---@param de GoldwrightDisenchantValue|nil
+---@param first boolean no Goldwright line above it: this one carries the Goldwright name
+---@return boolean added
+local function disenchantValueLine(tt, m, de, first)
+  if not (de and de.value) then return false end
+  addPair(tt, first and title(m, L["Disenchant value"]) or ("  " .. L["Disenchant value"]), money(de.value))
+  return true
+end
+
+--- The expanded view's disenchant line: what it disenchants into, and the materials left out of the
+--- value for lack of a price.
+---@param tt table tooltip
+---@param de GoldwrightDisenchantValue|nil
+local function disenchantMaterialsLine(tt, de)
+  if not de then return end
+  local priced, unpriced = {}, {}
+  for _, mat in ipairs(de.materials) do
+    local list = (mat.unit or not de.value) and priced or unpriced
+    list[#list + 1] = itemName(mat.itemID)
+  end
+  local text = "  " .. string.format(L["Disenchants into %s"], table.concat(priced, ", "))
+  if #unpriced > 0 then
+    text = text .. GW.SEP .. string.format(L["Not counted, no price data: %s"], table.concat(unpriced, ", "))
+  end
+  addLine(tt, text, nil, true)
+end
+
 --- TT-4: the cheapest real listing against the average, when outside the signal band.
 ---@param here GoldwrightItemSide
 ---@param avg number|nil average price
@@ -319,13 +388,15 @@ local function tradeableLines(tt, m, h, expanded, n)
   local data = m.data
   local here = data and data[h.side]
   local listed = here and here.mv
+  local de = disenchantOf(m, h)
 
   if not data then -- nothing known: keep the tooltip clean unless the player wants a "no data" line
     local footer = packFooter(h)
-    if O("ttNoData") or (footer and not GW.Pack()) then
-      addLine(tt, title(m, O("ttNoData") and L["No auction data yet"] or nil))
-      if footer then addLine(tt, footer, GW.SIGNAL_ORANGE, true) end
-    end
+    local head = O("ttNoData") or (footer and not GW.Pack())
+    if head then addLine(tt, title(m, O("ttNoData") and L["No auction data yet"] or nil)) end
+    -- gear can still be disenchanted (#85)
+    if disenchantValueLine(tt, m, de, not head) and expanded then disenchantMaterialsLine(tt, de) end
+    if head and footer then addLine(tt, footer, GW.SIGNAL_ORANGE, true) end
     return
   end
 
@@ -348,6 +419,8 @@ local function tradeableLines(tt, m, h, expanded, n)
     avgShown = here.avg30 and "avg30" or "avg7"
     addPair(tt, "  " .. (here.avg30 and L["Avg price (30 days)"] or L["Avg price (7 days)"]), stack(avg30))
   end
+  -- what disenchanting one is worth, beside the auction price (#85); always for one item
+  disenchantValueLine(tt, m, de, false) -- the title line is always above here
 
   -- TT-7 a vendor pays more than the auction house nets after its cut (whole copper)
   local vendor = m.info and m.info.vendor or 0
@@ -416,6 +489,8 @@ local function tradeableLines(tt, m, h, expanded, n)
     if listed and vendor > 0 and O("ttVendor") and here.min and here.min < vendor then
       addPair(tt, "  " .. L["Deal: buy here, sell to a vendor, each"], money(vendor - here.min), GW.SIGNAL_BLUE)
     end
+    -- what it disenchants into (#85)
+    disenchantMaterialsLine(tt, de)
     -- your own sales of it (Ledger.lua): one line, a second only when some came back unsold
     local name = m.name or (m.info and m.info.name)
     local mine = O("ttSales") and GW.LedgerTooltipInfo and GW.LedgerTooltipInfo(name)
@@ -519,9 +594,13 @@ local function addTooltipLines(tt, link, itemID, tipData, product)
   -- soulbound and other items that can't be sold at the auction house: the vendor line only
   if notTradeable(tt, tipData, m, product) then
     local vendor = m.info and m.info.vendor or 0
-    if vendor > 0 and GW.Opt("ttVendor") then
+    local vendorShown = vendor > 0 and GW.Opt("ttVendor")
+    if vendorShown then
       addPair(tt, L["Goldwright: vendor pays"], string.format(L["%s each"], GW.Money(vendor)), GREY)
     end
+    -- soulbound gear: vendor it or disenchant it (#85)
+    local de = disenchantOf(m, h)
+    if disenchantValueLine(tt, m, de, not vendorShown) and GW.ExpandKeyDown() then disenchantMaterialsLine(tt, de) end
     return
   end
   tradeableLines(tt, m, h, GW.ExpandKeyDown(), stackSize(tt, itemID))

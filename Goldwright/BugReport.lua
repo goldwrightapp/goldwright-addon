@@ -100,11 +100,11 @@ function GW.BugReport()
     "Language: " .. (GW.LOCALE or "?"),
     string.format("WoW %s (%s, interface %s)", tostring(version), tostring(build), tostring(toc)),
     string.format(
-      '%s · %s · %s (realm "%s", server %s; ruleset from %s)',
+      "%s · %s · %s (%sserver %s; ruleset from %s)",
       h.region,
       h.ruleset,
       GW.HOUSE_NAMES[h.side] or "?",
-      h.realm or "?",
+      (h.realm or "") ~= "" and ('realm "' .. h.realm .. '", ') or "", -- hidden on WoW Forever (#83)
       h.server or "?",
       ({
         settings = "Settings",
