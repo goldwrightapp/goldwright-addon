@@ -265,7 +265,7 @@ local function render()
     #parts > 0
         and string.format(
           L["%s. One click cancels one auction; its deposit is not refunded."],
-          table.concat(parts, " · ")
+          table.concat(parts, GW.SEP)
         )
       or ""
   )

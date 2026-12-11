@@ -1031,13 +1031,13 @@ local function foundText(e)
     text = (
       max and string.format(L["%s at ≤ %s"], n(p.available), GW.Money(max))
       or string.format(L["%s listed from %s"], n(p.listed), GW.Money(p.cheapest))
-    ) .. (sv.bought[e] and (" · " .. string.format(L["bought %d"], sv.bought[e])) or "")
+    ) .. (sv.bought[e] and (GW.SEP .. string.format(L["bought %d"], sv.bought[e])) or "")
   else
     text = string.format(L["%s listed from %s"], n(p.listed), GW.Money(p.cheapest))
       .. (r.variants and r.variants > 1 and (" " .. GW.Plural(r.variants, "(%d version)", "(%d versions)")) or "")
   end
   local mt, color = GW.NormalText(p.avg or p.cheapest, GW.EntryKey(e))
-  return text .. (mt and ("  ·  " .. mt) or ""), color or WHITE
+  return text .. (mt and ("  " .. GW.DOT .. "  " .. mt) or ""), color or WHITE
 end
 
 --- The items of a list at or under their max: from this session's searches, else (watched lists
@@ -1119,7 +1119,7 @@ local function renderLists()
       row.count:SetText(tostring(#l.entries))
       local c, names = belowOf(l)
       if c and c > 0 then
-        row.below:SetText(c .. " · " .. table.concat(names, ", "))
+        row.below:SetText(c .. GW.SEP .. table.concat(names, ", "))
         setColor(row.below, GW.SIGNAL_BLUE)
       else
         row.below:SetText(c and L["none"] or "–")
@@ -1147,7 +1147,7 @@ local function renderLists()
       parts[#parts + 1] = GW.Plural(below, "%d item below your max", "%d items below your max")
       parts[#parts + 1] = string.format(L["data, %s"], GW.Age(GW.WatchDataAt()))
     end
-    p.meta:SetText(#lists > 0 and table.concat(parts, " · ") or "")
+    p.meta:SetText(#lists > 0 and table.concat(parts, GW.SEP) or "")
   end
   p.check:SetText(sv.running and sv.watchRun and L["Stop"] or L["Check Watched Lists"])
   p.empty:SetShown(#lists == 0)
@@ -1170,7 +1170,7 @@ local function renderList(list)
     local parts = { GW.Plural(#list.entries, "%d item", "%d items") }
     local c = belowOf(list)
     if c then parts[#parts + 1] = GW.Plural(c, "%d below your max", "%d below your max") end
-    progress = table.concat(parts, " · ")
+    progress = table.concat(parts, GW.SEP)
   end
   view.progress:SetText(progress)
   local atAH = GW.AuctionHouseOpen and GW.AuctionHouseOpen()
@@ -1194,7 +1194,7 @@ local function renderList(list)
       row.icon:SetTexture(icon or 134400) -- the question mark until the item is known
       local max = GW.EntryMax(e)
       row.max:SetText(
-        e.maxPct and (e.maxPct .. "%" .. (max and (" · " .. GW.Money(max)) or ""))
+        e.maxPct and (e.maxPct .. "%" .. (max and (GW.SEP .. GW.Money(max)) or ""))
           or (e.max and GW.Money(e.max))
           or "–"
       )
@@ -2046,7 +2046,18 @@ local function buildListPage(p)
       if not (e and e.itemID) then return end
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       GameTooltip:SetItemByID(e.itemID)
+      GameTooltip:AddLine(L["Alt-click: open on the Buy tab"], 0.5, 0.8, 1)
       GameTooltip:Show()
+    end)
+    -- Alt+click opens the item on the Buy tab with the list's Want as the quantity (#103), like
+    -- Alt+click on a bag item while the Buy tab is open.
+    row.hover:SetScript("OnMouseUp", function(_, button)
+      local e = row.e
+      if button ~= "LeftButton" or not IsAltKeyDown() or IsShiftKeyDown() or IsControlKeyDown() then return end
+      if not (e and e.itemID and GW.OpenTab and GW.BuyView) then return end
+      GameTooltip:Hide()
+      GW.OpenTab("buy")
+      GW.BuyView.LookUp(GW.EntryKey(e), nil, e.want)
     end)
     row.hover:SetScript("OnLeave", function(self)
       self.hovered = nil

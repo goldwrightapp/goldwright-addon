@@ -175,7 +175,7 @@ function GW.CutText()
       n > 0 and GW.Plural(n, "%d sale", "%d sales") or L["assumed"]
     )
   end
-  return table.concat(parts, " · ")
+  return table.concat(parts, GW.SEP)
 end
 
 local ev = CreateFrame("Frame")

@@ -39,6 +39,10 @@ local FAR_ABOVE = 900 -- % above: from here (10x) the warning says "more than 10
 -- The most one listing can total: what a character can hold (9,999,999g 99s 99c). Above it nobody
 -- could buy it, so Post is off and "You get" shows a dash.
 local MAX_LISTING = 99999999999
+-- The most units one listing can hold (goldwright-addon #94): no listing on Forever's auction houses
+-- has more (777k listings checked, many ammo listings at exactly 10,000), and posting more fails
+-- with "wrong amount" or a disconnect. The rest goes up as the next listing.
+local MAX_UNITS = 10000
 local YOU_GET_FONT, YOU_GET_SMALL = "GameFontNormalHuge", "GameFontNormalLarge" -- "You get": big, or when too wide
 local PRICE_CHECK = {
   normal = {
@@ -98,7 +102,8 @@ local REASONS = {
 ---@field commodity boolean
 ---@field countBefore number item count in the bags before the post
 ---@field order { itemID: number }[] bag list order when posting, for the post queue
----@field keepSame boolean gear with copies left: keep the same item selected afterwards
+---@field keepSame boolean gear with copies left, or more units than one listing holds: keep the same
+--- item selected afterwards
 ---@field at number GetTime() when sent (or confirmed)
 ---@field warning boolean? the auction house asked to confirm the price (AUCTION_HOUSE_POST_WARNING)
 ---@field warnedAt number? GetTime() of that warning; Confirm works GW.CONFIRM_DELAY after it
@@ -265,7 +270,7 @@ end
 ---@return string
 local function categoryText(g)
   local name = g.category and not g.category:find("^~") and g.category or "?"
-  return g.subCategory and (name .. " · " .. g.subCategory) or name
+  return g.subCategory and (name .. GW.SEP .. g.subCategory) or name
 end
 
 --- Whether bag item a goes before b in the chosen order. Ties fall back to value, then name.
@@ -511,7 +516,7 @@ local function renderBags()
       local h = panel.heads[hd]
       h:ClearAllPoints()
       h:SetPoint("TOPLEFT", 0, -y)
-      h.text:SetText(string.format("%s · %d", e.head, e.n))
+      h.text:SetText(string.format(GW.Glyphs("%s · %d"), e.head, e.n))
       h:Show()
     else
       r = r + 1
@@ -555,7 +560,7 @@ local function renderBags()
       row:Hide()
     end
   end
-  panel.bagCaption:SetText(L["Your bags"] .. " · " .. GW.PluralCount(shown, "%s item", "%s items"))
+  panel.bagCaption:SetText(L["Your bags"] .. GW.SEP .. GW.PluralCount(shown, "%s item", "%s items"))
   panel.sortButton:SetText(string.format(L["Sort: %s"], SORT_LABELS[GW.Opt("bagSort")] or SORT_LABELS.value))
   panel.sortButton:SetWidth(math.ceil(panel.sortButton:GetFontString():GetStringWidth()) + 20)
   panel.bagWorth:SetText(string.format(L["Worth about %s"], GW.Money(total)))
@@ -612,14 +617,19 @@ end
 ---@return number unit copper per item
 local function postUnit() return getUnitPrice() end
 
---- The quantity to post: commodities post any quantity in one listing (from the box, capped at what
---- you have); other items post one auction per click.
+--- The most of a commodity one listing can take: what you have, at most MAX_UNITS (#94).
+---@param g SellBagItem
+---@return number
+local function maxQuantity(g) return math.min(g.count, MAX_UNITS) end
+
+--- The quantity to post: commodities post up to MAX_UNITS in one listing (from the box, capped at
+--- what you have); other items post one auction per click.
 ---@return number
 local function quantity()
   local g = state.sel
   if not g then return 1 end
   if not g.isCommodity then return 1 end
-  return math.max(1, math.min(tonumber(panel.qty:GetText()) or 1, g.count))
+  return math.max(1, math.min(tonumber(panel.qty:GetText()) or 1, maxQuantity(g)))
 end
 
 --- What you receive if all sell, after the auction house cut.
@@ -740,6 +750,9 @@ local function recalc()
       L["At this price it may not all sell within the %d h auction: a lower price or fewer at a time."],
       auctionHours
     )
+  end
+  if g.isCommodity and g.count > MAX_UNITS and warn == "" then
+    warn = string.format(L["One listing holds at most %s: post the rest next."], GW.Number(MAX_UNITS))
   end
   if tooHigh then
     warn = string.format(L["Too high: one listing can't be more than %s in total."], GW.Money(MAX_LISTING))
@@ -878,7 +891,7 @@ local function renderStatus()
   local scanText = GW.LastScanText and GW.LastScanText(sellSide())
   panel.status:SetText(
     string.format(
-      "%s · %s · %s     %s     %s",
+      GW.Glyphs("%s · %s · %s     %s     %s"),
       h.region,
       h.ruleset,
       GW.HOUSE_NAMES[sellSide()],
@@ -928,7 +941,7 @@ local function selectItem(g)
   state.sel = g
   state.strategy = nil
   state.typed = nil
-  panel.qty:SetText(tostring(g.isCommodity and g.count or 1))
+  panel.qty:SetText(tostring(g.isCommodity and maxQuantity(g) or 1))
   if g.isCommodity then
     panel.qty:Enable()
   else
@@ -1111,7 +1124,8 @@ local function postSelected()
     commodity = g.isCommodity,
     countBefore = itemCount(g.itemID),
     order = order,
-    keepSame = not g.isCommodity and g.count > 1,
+    -- gear with copies left, or more units than one listing holds: the same item again (SELL-13, #94)
+    keepSame = (g.isCommodity and g.count > MAX_UNITS) or (not g.isCommodity and g.count > 1),
     at = GetTime(),
   }
   local token = state.pending
@@ -1552,8 +1566,8 @@ local function buildListing(card)
   panel.qty:SetScript("OnTextChanged", function(self, userInput)
     -- more than you have: the box shows what you have (that is what posts)
     local n, g = tonumber(self:GetText()), state.sel
-    if userInput and n and g and g.isCommodity and n > g.count then
-      self:SetText(tostring(g.count))
+    if userInput and n and g and g.isCommodity and n > maxQuantity(g) then
+      self:SetText(tostring(maxQuantity(g)))
       return -- SetText runs this again
     end
     recalc()
@@ -1565,14 +1579,14 @@ local function buildListing(card)
       set = function(n) panel.qty:SetText(tostring(n)) end,
       step = 1,
       min = function() return 1 end,
-      max = function() return state.sel and state.sel.count or 1 end,
+      max = function() return state.sel and maxQuantity(state.sel) or 1 end,
       enabled = function() return state.sel ~= nil and panel.qty:IsEnabled() end,
     })
   end
   panel.allButton = UI.Button(col3, L["All"], 38, 20)
   panel.allButton:SetPoint("LEFT", panel.qty, "RIGHT", 6, 0)
   panel.allButton:SetScript("OnClick", function()
-    if state.sel then panel.qty:SetText(tostring(state.sel.count)) end
+    if state.sel then panel.qty:SetText(tostring(maxQuantity(state.sel))) end
   end)
 
   local dx = bx + 108

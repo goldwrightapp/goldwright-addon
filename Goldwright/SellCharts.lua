@@ -73,6 +73,7 @@ local UI = GW.UI
 ---@field toggles table[]|nil history: the 7d / 30d buttons
 ---@field points { x: number, y: number?, day: number, price: number? }[]|nil history: drawn points
 ---@field units table|nil hours: "up to n listed" label
+---@field hourLabels table<number, table>|nil hours: the 0 / 6 / 12 / 18 axis labels, relabelled on each draw (#97)
 ---@field price table|nil hours: price range label
 ---@field bars { x: number, w: number, hour: number, units: number, price: number? }[]|nil hours: drawn bars
 ---@field window GoldwrightPostWindow|nil hours: the window drawn last (for tests)
@@ -296,7 +297,7 @@ local function otherHouses(itemID)
         or string.format(L["%s none listed"], GW.HOUSE_NAMES[s])
     end
   end
-  return table.concat(parts, " · ")
+  return table.concat(parts, GW.SEP)
 end
 
 --- Draws the price history chart for an item: daily prices over 7 or 30 days against the normal
@@ -393,6 +394,10 @@ local function drawHours(itemID)
   local T = UI.Tokens()
   Chart.Begin(c)
   c.bars, c.marks = nil, nil
+  -- the game clock's 24-hour mode can change while the game runs (#97)
+  for h, l in pairs(c.hourLabels or {}) do
+    l:SetText(GW.HourLabel(h))
+  end
   local profile = GW.Hours(itemID, side())
   local offset = math.floor(GW.UTCOffsetHours() + 0.5)
   local units, prices
@@ -593,11 +598,13 @@ function Charts.Create(parent, box)
   hrs.units:SetPoint("TOPLEFT", 3, -2)
   hrs.price = fs(hrs.plot, "GameFontDisableSmall", "RIGHT")
   hrs.price:SetPoint("TOPRIGHT", -3, -2)
+  hrs.hourLabels = {}
   for _, h in ipairs({ 0, 6, 12, 18 }) do
     local l = fs(parent, "GameFontDisableSmall", "LEFT")
     l:SetPoint("TOPLEFT", plot.x + h * plot.w / 24, plot.y - plot.h - 4)
     l:SetText(GW.HourLabel(h))
     hrs.extras[#hrs.extras + 1] = l
+    hrs.hourLabels[h] = l
   end
   hrs.below:SetWidth(plot.w)
   for _, c in ipairs({ hist, hrs }) do
@@ -640,8 +647,57 @@ local MARKET_TABS = {
 ---@field itemID number|nil
 ---@field name string|nil
 ---@field days number 7 or 30: the days shown, as on the Sell tab's price history
+---@field export table the Export button (#98)
 local mw
 local live = {} -- the Sell tab's live listings: { itemID, stats } (Charts.Listings)
+
+--- The export window (#98), built on first use: the Market window's item as CSV or JSON to copy.
+local ex
+
+--- Fills the export window for the Market window's item in `format`.
+---@param format "csv"|"json"
+local function fillExport(format)
+  ex.format = format
+  UI.SetSelected(ex.csv, format == "csv")
+  UI.SetSelected(ex.json, format == "json")
+  local text, days = GW.ExportItem(mw.itemID, side(), mw.name, format)
+  local what = days > 0 and GW.Plural(days, "%d day of prices", "%d days of prices")
+    or L["No price history yet: current prices only"]
+  ex.hint:SetText(what .. ". " .. L["Prices in copper. Copy the text (Ctrl+A, then Ctrl+C) into a spreadsheet."])
+  ex.box:SetText(text)
+  ex.box:HighlightText()
+  ex.box:SetFocus()
+end
+
+--- Opens the export window for the Market window's item (#98).
+local function showExport()
+  if not (mw and mw.itemID) then return end
+  if not ex then
+    ex = UI.Window("GoldwrightMarketExport", 560, 380, { strata = "FULLSCREEN_DIALOG", movable = true })
+    ex:SetPoint("CENTER")
+    ex.csv = UI.ToggleButton(ex, "CSV", 60, 22, function() fillExport("csv") end)
+    ex.csv:SetPoint("TOPLEFT", 16, -30)
+    ex.json = UI.ToggleButton(ex, "JSON", 60, 22, function() fillExport("json") end)
+    ex.json:SetPoint("LEFT", ex.csv, "RIGHT", 4, 0)
+    ex.hint = fs(ex, "GameFontHighlightSmall", "LEFT")
+    ex.hint:SetPoint("LEFT", ex.json, "RIGHT", 12, 0)
+    ex.hint:SetPoint("RIGHT", ex, "RIGHT", -16, 0)
+    local area
+    area, ex.box = UI.TextArea(ex, 490)
+    area:SetPoint("TOPLEFT", 14, -58)
+    area:SetPoint("BOTTOMRIGHT", -14, 48)
+    ex.box:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+    -- the text is for copying only: typing puts the export back
+    ex.box:SetScript("OnTextChanged", function(self, user)
+      if user then fillExport(ex.format) end
+    end)
+    ex.close = UI.Button(ex, L["Close"], 120, 24, function() ex:Hide() end)
+    ex.close:SetPoint("BOTTOMRIGHT", -16, 16)
+  end
+  UI.SetTitle(ex, string.format(L["Export: %s"], mw.title:GetText() or ""))
+  ex:Show()
+  fillExport(ex.format or "csv")
+end
 
 --- The selling house's data pack entry for the open item, and its normal price (the 7-day
 --- average, else the 30-day one).
@@ -1197,6 +1253,10 @@ local function buildMarket()
   mw.title:SetPoint("TOPLEFT", 58, -36)
   mw.sub = UI.Text(f, "GameFontHighlightSmall", "muted", "LEFT")
   mw.sub:SetPoint("TOPLEFT", 58, -56)
+  mw.export = UI.Button(f, L["Export"], 90, 22, showExport)
+  mw.export:SetPoint("TOPRIGHT", -16, -40)
+  mw.title:SetPoint("RIGHT", mw.export, "LEFT", -8, 0) -- a long name stops short of the button
+  UI.HoverTip(mw.export, L["This item's prices as CSV or JSON, to copy into a spreadsheet."])
 
   mw.tabs = {}
   local x = 12
@@ -1267,6 +1327,7 @@ function Charts.OpenMarket(itemID, name, days)
   mw.title:SetText(name or string.format(L["item %d"], baseID or 0))
   mw.sub:SetText(string.format(L["%s · last %d days"], GW.HOUSE_NAMES[side()], mw.days))
   mw.frame:Show()
+  if ex and ex:IsShown() then showExport() end -- an open export follows the item
   renderTab()
 end
 

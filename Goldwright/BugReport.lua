@@ -100,7 +100,7 @@ function GW.BugReport()
     "Language: " .. (GW.LOCALE or "?"),
     string.format("WoW %s (%s, interface %s)", tostring(version), tostring(build), tostring(toc)),
     string.format(
-      "%s · %s · %s (%sserver %s; ruleset from %s)",
+      GW.Glyphs("%s · %s · %s (%sserver %s; ruleset from %s)"),
       h.region,
       h.ruleset,
       GW.HOUSE_NAMES[h.side] or "?",

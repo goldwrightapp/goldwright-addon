@@ -25,7 +25,28 @@ GW.PROFESSION_RANKS_BY_LINE = {
     { name = "Expert", cap = 150, skill = 125, level = 0, cost = 10000, how = "book", item = 16084 },
     { name = "Artisan", cap = 225, skill = 225, level = 35, cost = 0, how = "quest", quest = "Triage" },
   },
+  -- Mining (#49): trainer recordings in Stormwind, Ironforge, Loch Modan and Dun Morogh list the
+  -- ranks at the usual skill and price but with no character level, like the other gathering
+  -- professions (crafting ranks there say 10, 20 and 35).
+  [186] = {
+    { name = "Journeyman", cap = 75, skill = 50, level = 0, cost = 500 },
+    { name = "Expert", cap = 150, skill = 125, level = 0, cost = 5000 },
+    { name = "Artisan", cap = 225, skill = 200, level = 0, cost = 50000 },
+  },
+  -- Cooking (#99), like First Aid: trainer recordings in Ironforge, Stormwind and Elwynn list
+  -- Journeyman at 50 for 5s with no level; Expert from the "Expert Cookbook" at 125 (1g at a vendor);
+  -- Artisan from the quest Clamlette Surprise at 225 and level 35 (vmangos).
+  [185] = {
+    { name = "Journeyman", cap = 75, skill = 50, level = 0, cost = 500 },
+    { name = "Expert", cap = 150, skill = 125, level = 0, cost = 10000, how = "book", item = 16072 },
+    { name = "Artisan", cap = 225, skill = 225, level = 35, cost = 0, how = "quest", quest = "Clamlette Surprise" },
+  },
 }
+
+--- Professions whose skill also rises by gathering, by base skill line (#49): Mining's ore nodes.
+--- Where none of their recipes gives points, the plan goes on with a "gather" step instead of
+--- stopping (smelting gives nothing from 140 to 155, nor past 185).
+GW.PROFESSION_GATHER = { [186] = true }
 
 local MAX_DEPTH = 3 -- how deep intermediates are crafted (Light Leather -> Cured Light Hide -> ...)
 -- Yellow recipes don't give a point every time, so the average count runs short about half the
@@ -55,7 +76,7 @@ end
 
 --- The plan.
 ---@class GoldwrightLevelStep
----@field kind string "craft" or "rank"
+---@field kind string "craft", "rank" or "gather" (no recipe gives points: gather instead, #49)
 ---@field spell number|nil recipe (craft steps)
 ---@field from number skill at the start
 ---@field to number skill at the end
@@ -65,7 +86,10 @@ end
 ---  (cost nil = unknown), or from a recipe item (pattern = true; only where no trainer recipe gives points)
 ---@field costPerCraft number|nil materials per craft at plan time (nil = a price is missing)
 ---@field vendorEach number|nil what a vendor pays for one craft's product (#67; nil = not counted)
----@field intermediates table|nil { {spell, crafts}, ... } to craft first for this step
+---@field mats table<number, number>|nil base materials of the step's average crafts (#101: the shopping
+---  list leaves out steps already done; plans from before lack it)
+---@field intermediates table|nil { {spell, crafts, learn}, ... } to craft first for this step; learn =
+---  { skill, cost } when that trainer recipe has to be learned first (cost nil = unknown)
 ---@field rank table|nil GW.PROFESSION_RANKS entry (rank steps)
 ---@field levelShort boolean|nil the character's level is below the rank's
 
@@ -82,7 +106,8 @@ end
 ---@field patterns number[] recipes the plan learns from a recipe item (pattern, plans ...), in order
 ---@field patternCost number copper for those patterns (known prices)
 ---@field unknownPatterns boolean a pattern's price is unknown
----@field gap number|nil skill at which no recipe gives points any more (plan stops there)
+---@field gap number|nil skill at which no recipe gives points any more (plan stops there; never for
+---  gathering professions, whose plan has gather steps there)
 ---@field route string|nil "cheapest", "balanced" or "fastest" (#66; plans from before lack it)
 ---@field vendorBack number|nil copper vendors pay for what the steps make (#67)
 ---@field badLuck boolean|nil false when the counts are averages (Be ready for bad luck off)
@@ -246,6 +271,31 @@ function GW.LevelPlan(o)
     end
     into[item] = (into[item] or 0) + count
   end
+  -- What crafting a recipe's materials adds per craft of it (#102): the points those crafts give at
+  -- this skill (a Bolt of Linen Cloth is orange at 20, so each one is a point) and how many crafts
+  -- they are. Only materials the plan would craft: what you own, or buying when cheaper, gives none.
+  -- `perPoint`: crafts of the recipe this point takes on its own (to price the materials as
+  -- craftCost does).
+  local function materialPoints(r, skill, perPoint)
+    local points, crafts = 0, 0
+    local function walk(m, per, depth, seen)
+      for _, rg in ipairs(m.reagents) do
+        local _, via = unitCost(rg[1], skill, depth, seen, rg[2] * per * perPoint)
+        if via then
+          local n = rg[2] * per / (via.makes or 1)
+          crafts = crafts + n
+          points = points + n * GW.SkillUpChance(via, skill) * (via.skillUps or 1)
+          if depth < MAX_DEPTH then
+            seen[via.spell] = true
+            walk(via, n, depth + 1, seen)
+            seen[via.spell] = nil
+          end
+        end
+      end
+    end
+    walk(r, 1, 1, { [r.spell] = true })
+    return points, crafts
+  end
   local function use(mats)
     for item, n in pairs(mats) do
       stock[item] = left(item) - n
@@ -307,17 +357,25 @@ function GW.LevelPlan(o)
         local chance = available(r, skill, pass == 2) and GW.SkillUpChance(r, skill) or 0
         if chance > 0 then
           local p = chance * (r.skillUps or 1)
-          local c = craftCost(r, skill, 1 / p)
+          local extra, extraCrafts = materialPoints(r, skill, 1 / p)
+          local q = p + extra
+          local c = craftCost(r, skill, 1 / q)
           local per
           if c then
-            per = math.max(0, c - vendorBack(r)) / p
+            per = math.max(0, c - vendorBack(r)) / q
             if not (known[r.spell] or learned[r.spell]) then
               -- Training cost spread over the points this recipe can still give.
               per = per + (learnCost(r) or 0) / math.max(1, math.min(r.grey, target) - skill)
             end
           end
-          cands[#cands + 1] =
-            { r = r, per = per, chance = chance, crafts = 1 / p, green = r.green ~= nil and skill >= r.green }
+          cands[#cands + 1] = {
+            r = r,
+            per = per,
+            chance = chance,
+            points = q,
+            crafts = (1 + extraCrafts) / q,
+            green = r.green ~= nil and skill >= r.green,
+          }
         end
       end
       local bestKnown
@@ -329,23 +387,28 @@ function GW.LevelPlan(o)
         break
       end
     end
-    if not best then
+    if not best and not GW.PROFESSION_GATHER[line] then
       gap = skill
       break
     end
-    local r = best.r
-    if not known[r.spell] then learned[r.spell] = true end
-    local p = best.chance * (r.skillUps or 1)
-    -- Crafts until the point comes: 1/p on average, with spread (1-p)/p^2 (a geometric count).
-    picks[#picks + 1] =
-      { r = r, skill = skill, crafts = 1 / p, spread = math.max(0, 1 - p) / (p * p), pattern = byPattern }
-    -- What this point uses: from what you own first, then bought (counted against the listings).
-    if o.have or o.listed then
-      local mats = {}
-      for _, rg in ipairs(r.reagents) do
-        expand(rg[1], rg[2] / p, skill, 1, mats)
+    if not best then
+      picks[#picks + 1] = { skill = skill } -- gathering raises this point (#49)
+    else
+      local r = best.r
+      if not known[r.spell] then learned[r.spell] = true end
+      -- Points per craft, with those from crafting its materials (#102).
+      local p = best.points
+      -- Crafts until the point comes: 1/p on average, with spread (1-p)/p^2 (a geometric count).
+      picks[#picks + 1] =
+        { r = r, skill = skill, crafts = 1 / p, spread = math.max(0, 1 - p) / (p * p), pattern = byPattern }
+      -- What this point uses: from what you own first, then bought (counted against the listings).
+      if o.have or o.listed then
+        local mats = {}
+        for _, rg in ipairs(r.reagents) do
+          expand(rg[1], rg[2] / p, skill, 1, mats)
+        end
+        use(mats)
       end
-      use(mats)
     end
     skill = skill + 1
   end
@@ -405,57 +468,86 @@ function GW.LevelPlan(o)
       }
       plan.training = plan.training + cost
     end
-    local step = { kind = "craft", spell = p.r.spell, from = p.skill, to = p.skill + 1 }
-    local expected, stepSpread = p.crafts, p.spread
-    i = i + 1
-    while i <= #picks and picks[i].r == p.r and not rankAt(picks[i].skill) do
-      expected = expected + picks[i].crafts
-      stepSpread = stepSpread + picks[i].spread
-      step.to = picks[i].skill + 1
+    if not p.r then
+      -- Points no recipe gives (gathering professions, #49): one step up to the next rank or recipe.
+      local step = { kind = "gather", from = p.skill, to = p.skill + 1 }
       i = i + 1
-    end
-    step.crafts = math.ceil(expected - 1e-9)
-    -- From the rounded average, like the materials below, so a step's count and its materials agree.
-    step.safe = math.ceil(step.crafts + z * math.sqrt(stepSpread) - 1e-9)
-    memo = {}
-    step.costPerCraft = craftCost(p.r, step.from)
-    local back = vendorBack(p.r)
-    if back > 0 then
-      step.vendorEach = back
-      plan.vendorBack = plan.vendorBack + back * step.crafts
-    end
-    if not known[p.r.spell] and not taught[p.r.spell] then
-      taught[p.r.spell] = true
-      step.learn = { skill = p.r.learn, cost = learnCost(p.r), pattern = not p.r.trainer or nil }
-      if step.learn.pattern then
-        -- Taught by a recipe item: its price (vendor or auction house) when known.
-        plan.patterns[#plan.patterns + 1] = p.r.spell
-        if step.learn.cost then
-          plan.patternCost = plan.patternCost + step.learn.cost
-        else
-          plan.unknownPatterns = true
-        end
-      elseif p.r.cost then
-        plan.training = plan.training + p.r.cost
-      else
-        plan.unknownTraining = true
+      while i <= #picks and not picks[i].r and not rankAt(picks[i].skill) do
+        step.to = picks[i].skill + 1
+        i = i + 1
       end
+      plan.steps[#plan.steps + 1] = step
+    else
+      local step = { kind = "craft", spell = p.r.spell, from = p.skill, to = p.skill + 1 }
+      local expected, stepSpread = p.crafts, p.spread
+      i = i + 1
+      while i <= #picks and picks[i].r == p.r and not rankAt(picks[i].skill) do
+        expected = expected + picks[i].crafts
+        stepSpread = stepSpread + picks[i].spread
+        step.to = picks[i].skill + 1
+        i = i + 1
+      end
+      step.crafts = math.ceil(expected - 1e-9)
+      -- From the rounded average, like the materials below, so a step's count and its materials agree.
+      step.safe = math.ceil(step.crafts + z * math.sqrt(stepSpread) - 1e-9)
+      memo = {}
+      step.costPerCraft = craftCost(p.r, step.from)
+      local back = vendorBack(p.r)
+      if back > 0 then
+        step.vendorEach = back
+        plan.vendorBack = plan.vendorBack + back * step.crafts
+      end
+      if not known[p.r.spell] and not taught[p.r.spell] then
+        taught[p.r.spell] = true
+        step.learn = { skill = p.r.learn, cost = learnCost(p.r), pattern = not p.r.trainer or nil }
+        if step.learn.pattern then
+          -- Taught by a recipe item: its price (vendor or auction house) when known.
+          plan.patterns[#plan.patterns + 1] = p.r.spell
+          if step.learn.cost then
+            plan.patternCost = plan.patternCost + step.learn.cost
+          else
+            plan.unknownPatterns = true
+          end
+        elseif p.r.cost then
+          plan.training = plan.training + p.r.cost
+        else
+          plan.unknownTraining = true
+        end
+      end
+      local inter, mats = {}, {}
+      for _, rg in ipairs(p.r.reagents) do
+        local via, crafts = expand(rg[1], rg[2] * step.crafts, step.from, 1, mats)
+        if via then
+          local e = { spell = via.spell, crafts = crafts }
+          -- A trainer recipe the step needs first is learned too, and its price counts (#49: Smelt
+          -- Tin for the Bronze Bars).
+          if via.trainer and not known[via.spell] and not taught[via.spell] then
+            taught[via.spell] = true
+            e.learn = { skill = via.learn, cost = via.cost }
+            if via.cost then
+              plan.training = plan.training + via.cost
+            else
+              plan.unknownTraining = true
+            end
+          end
+          inter[#inter + 1] = e
+        end
+      end
+      use(mats)
+      for item, n in pairs(mats) do
+        local per = n / step.crafts
+        average[item] = (average[item] or 0) + n
+        exact[item] = (exact[item] or 0) + per * expected
+        spread[item] = (spread[item] or 0) + per * per * stepSpread
+      end
+      if #inter > 0 then step.intermediates = inter end
+      stepMats[step] = mats
+      step.mats = {}
+      for item, n in pairs(mats) do
+        step.mats[item] = n
+      end
+      plan.steps[#plan.steps + 1] = step
     end
-    local inter, mats = {}, {}
-    for _, rg in ipairs(p.r.reagents) do
-      local via, crafts = expand(rg[1], rg[2] * step.crafts, step.from, 1, mats)
-      if via then inter[#inter + 1] = { spell = via.spell, crafts = crafts } end
-    end
-    use(mats)
-    for item, n in pairs(mats) do
-      local per = n / step.crafts
-      average[item] = (average[item] or 0) + n
-      exact[item] = (exact[item] or 0) + per * expected
-      spread[item] = (spread[item] or 0) + per * per * stepSpread
-    end
-    if #inter > 0 then step.intermediates = inter end
-    stepMats[step] = mats
-    plan.steps[#plan.steps + 1] = step
   end
   -- What to buy: enough 49 times in 50. Steps that share a material share the extra, so luck on
   -- one evens out against another; spares sell back for about what they cost. Not for what you
@@ -481,19 +573,50 @@ function GW.LevelPlan(o)
   return plan
 end
 
+--- Per material, the share of the plan's materials still ahead at a skill (#101): steps done count
+--- nothing, the current step the part of its points still to go. nil when the plan's steps don't
+--- carry their materials (plans from before) or no skill is given.
+---@param plan GoldwrightLevelPlan
+---@param skill number|nil the profession's skill now
+---@return table<number, number>|nil share item -> 0..1
+local function shareLeft(plan, skill)
+  if not skill or skill <= plan.from then return nil end
+  local all, ahead = {}, {}
+  for _, s in ipairs(plan.steps) do
+    if s.kind == "craft" then
+      if not s.mats then return nil end
+      local part = skill >= s.to and 0 or skill <= s.from and 1 or (s.to - skill) / (s.to - s.from)
+      for item, n in pairs(s.mats) do
+        all[item] = (all[item] or 0) + n
+        ahead[item] = (ahead[item] or 0) + n * part
+      end
+    end
+  end
+  local share = {}
+  for item, n in pairs(all) do
+    share[item] = n > 0 and ahead[item] / n or 0
+  end
+  return share
+end
+
 --- What to buy for the rest of a plan, given what the player has: per material the count needed,
 --- had, to buy, its unit price and the cost; plus the gold total (materials + training + patterns,
---- less what vendors pay for what the plan makes).
+--- less what vendors pay for what the plan makes). With the skill now, materials of steps already
+--- done drop out (#101): crafting uses them up, so counting them would ask to buy them again.
 ---@param plan GoldwrightLevelPlan
 ---@param have fun(item: number): number count in bags (and bank)
 ---@param price fun(item: number): number|nil copper per unit
 ---@param listed? fun(item: number): number|nil units listed at the auction house (nil = unknown or vendor goods)
+---@param skill? number the profession's skill now (nil: the whole plan)
 ---@return table list { {item, need, have, buy, unit, cost, listed}, ... } most expensive first; listed only
 ---  when there is more to buy than that
 ---@return number total copper (known prices only)
-function GW.LevelPlanShopping(plan, have, price, listed)
+function GW.LevelPlanShopping(plan, have, price, listed, skill)
   local list, total = {}, plan.training + (plan.patternCost or 0) - (plan.vendorBack or 0)
-  for item, need in pairs(plan.materials) do
+  local share = shareLeft(plan, skill)
+  for item, full in pairs(plan.materials) do
+    local need = full
+    if share then need = math.ceil(full * (share[item] or 0) - 1e-9) end
     local got = math.min(need, have(item) or 0)
     local unit = price(item)
     local row = { item = item, need = need, have = got, buy = need - got, unit = unit }
@@ -502,7 +625,7 @@ function GW.LevelPlanShopping(plan, have, price, listed)
     if n and row.buy > n then row.listed = n end
     row.cost = unit and row.buy * unit or nil
     if row.cost then total = total + row.cost end
-    list[#list + 1] = row
+    if need > 0 then list[#list + 1] = row end
   end
   table.sort(list, function(a, b)
     if (a.cost or -1) ~= (b.cost or -1) then return (a.cost or -1) > (b.cost or -1) end

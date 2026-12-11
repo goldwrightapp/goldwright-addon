@@ -180,7 +180,7 @@ end
 function GW.ScanAnswerTimes()
   local parts = {}
   for _, x in ipairs((GoldwrightScans and GoldwrightScans.history) or {}) do
-    local house = (tostring(x.house or ""):match("([^·]+)$") or "?"):gsub("^%s+", "")
+    local house = (tostring(x.house or ""):match("([^·]+)$") or "?"):gsub("^%s+", "") -- saved text (#82)
     if x.rejected then
       parts[#parts + 1] = house .. " rejected"
     elseif x.wait then
@@ -217,12 +217,13 @@ local function addHistory(entry)
   end
 end
 
---- "EU · PvP · Horde": the house a scan was for, as recent scans name it.
+--- "EU · PvP · Horde": the house a scan was for, as recent scans name it. Saved as is, with the
+--- dot; shown through GW.Glyphs for fonts without it (#82).
 ---@param side string "A", "H" or "N"
 ---@return string
 local function houseName(side)
   local h = GW.House()
-  return string.format("%s · %s · %s", h.region, h.ruleset, GW.HOUSE_NAMES[side])
+  return string.format("%s · %s · %s", h.region, h.ruleset, GW.HOUSE_NAMES[side]) -- saved text (#82)
 end
 
 --- Ends the running scan, records the outcome in GW.lastScan and redraws the tab.
@@ -575,7 +576,7 @@ end)
 ---@return number|nil
 local function lastWaitHere(side)
   local h = GW.House()
-  local house = string.format("%s · %s · %s", h.region, h.ruleset, GW.HOUSE_NAMES[side])
+  local house = string.format("%s · %s · %s", h.region, h.ruleset, GW.HOUSE_NAMES[side]) -- saved text (#82)
   for _, x in ipairs((GoldwrightScans and GoldwrightScans.history) or {}) do
     if x.house == house and x.wait then return x.wait end
   end
@@ -604,7 +605,7 @@ local function statusText()
       end
       return run.by and string.format(L["%s asked for a full scan. Waiting for the server…"], run.by)
         or L["Waiting for the server…"],
-        table.concat(parts, " · "),
+        table.concat(parts, GW.SEP),
         0,
         GREY
     elseif run.phase == "reading" then
@@ -699,14 +700,18 @@ render = function()
     line:SetText(
       x
           and x.rejected
-          and string.format(L["%s  ·  rejected by the auction house  ·  %s"], date("%H:%M", x.at), x.house or "")
+          and string.format(
+            L["%s  ·  rejected by the auction house  ·  %s"],
+            date("%H:%M", x.at),
+            GW.Glyphs(x.house or "")
+          )
         or x and string.format(
           L["%s  ·  %s listings  ·  %d s  ·  %s"],
           date("%H:%M", x.at),
           n(x.total),
           x.secs or 0,
-          x.house or ""
-        ) .. (x.by and ("  ·  " .. string.format(L["by %s"], x.by)) or "")
+          GW.Glyphs(x.house or "")
+        ) .. (x.by and ("  " .. GW.DOT .. "  " .. string.format(L["by %s"], x.by)) or "")
         or ""
     )
   end

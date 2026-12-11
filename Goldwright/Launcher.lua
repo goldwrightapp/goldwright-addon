@@ -31,7 +31,7 @@ end
 local function refreshPopup()
   local h = GW.House()
   local pack = GW.Pack()
-  popup.house:SetText(string.format("%s · %s · %s", h.region, h.ruleset, GW.HOUSE_NAMES[h.side]))
+  popup.house:SetText(string.format(GW.Glyphs("%s · %s · %s"), h.region, h.ruleset, GW.HOUSE_NAMES[h.side]))
   if pack then
     local days = GW.PackAgeDays()
     popup.pack:SetText(

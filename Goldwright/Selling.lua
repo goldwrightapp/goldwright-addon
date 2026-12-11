@@ -283,10 +283,24 @@ local HOUR_LABELS = {
   L["11pm"],
 }
 
---- "12am", "9am", "12pm", "6pm" for a local hour (24 wraps to midnight).
+--- Whether the player set the game clock to 24-hour mode (the minimap clock's option).
+---@return boolean
+local function clock24()
+  if not GetCVarBool then return false end
+  local ok, on = pcall(GetCVarBool, "timeMgrUseMilitaryTime")
+  return ok and on == true
+end
+
+--- "12am", "9am", "12pm", "6pm" for a local hour (24 wraps to midnight). An English client whose
+--- game clock is in 24-hour mode gets "00:00" ... "23:00" (goldwright-addon #97); translations
+--- already use 24 hours.
 ---@param h number hour 0..23
 ---@return string label
-function GW.HourLabel(h) return HOUR_LABELS[math.floor(h) % 24] end
+function GW.HourLabel(h)
+  h = math.floor(h) % 24
+  if not rawget(GW.L, "12am") and clock24() then return string.format("%02d:00", h) end
+  return HOUR_LABELS[h]
+end
 
 GW.POST_WINDOW = 4 -- hours in the "best time to post" window
 GW.FLAT_SUPPLY = 0.9 -- a window under 90% of the day's average supply is worth pointing out

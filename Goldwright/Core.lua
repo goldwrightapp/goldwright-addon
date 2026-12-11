@@ -78,6 +78,7 @@ GW.DEFAULTS = {
   ttBetter = true, -- "another house pays more" hints: tooltip, Sell tab bag tags, Crafting panel
   ttVendor = true,
   ttDisenchant = true, -- "Disenchant value" on gear (Tooltip.lua, #85)
+  ttVendorSells = false, -- "Vendor sells for" and, expanded, who sells it where (Tooltip.lua, #96)
   ttNoData = false, -- "No auction data yet" line for items we know nothing about
   ttSales = true, -- "You sold 34 · last 4s 90c each" (expanded view, Ledger.lua)
   ttBought = true, -- "You bought 40, last at Blackwater  5s 10c" (expanded view, Ledger.lua, #63)
@@ -104,6 +105,7 @@ GW.DEFAULTS = {
   duration = 3, -- 1 = 2 h, 2 = 8 h, 3 = 24 h
   autoShow = true, -- open Goldwright with the auction house
   craftAutoShow = true, -- open the Crafting panel with a profession window (off: /gw craft opens it)
+  craftOutput = "normal", -- what crafted items are worth in the Crafting panel: "normal" or "now" (listed now, #90)
   -- Level up planner (Settings › Level up; used the next time you plan)
   levelRoute = "balanced", -- "cheapest", "balanced" or "fastest" (#66)
   levelVendor = true, -- take what vendors pay for what you make off the cost (#67)
@@ -516,6 +518,9 @@ function GW.LoadPack()
       table.insert(GW.otherPacks, name)
     end
   end
+  -- prices asked for before the pack loaded (another add-on at login, #78) were remembered as
+  -- "no data": forget them
+  GW.ResetCache()
   return GW.pack
 end
 
@@ -614,6 +619,7 @@ function GW.ResetCache(key)
   else
     cache = {}
   end
+  if GW.APIPricesChanged then GW.APIPricesChanged() end -- GoldwrightAPI's PRICES_CHANGED (#78)
 end
 
 --- Parsed per-house numbers for an item, cached.
@@ -1068,6 +1074,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
       local ok, err = pcall(fn)
       if not ok then GW.Print(L["startup error: %s"], tostring(err)) end
     end
+    if GW.APIReady then GW.APIReady() end -- GoldwrightAPI's READY (#78)
   elseif event == "PLAYER_ENTERING_WORLD" and GW.houseCheckPending then
     GW.houseCheckPending = nil
     GW.CheckHouse()
@@ -1102,11 +1109,27 @@ function GW.PriceLine(msg)
       parts[#parts + 1] = GW.HOUSE_NAMES[side] .. " " .. GW.Money(d[side].mv)
     end
   end
-  return string.format("%s (%s): %s", name, GW.HOUSE_NAMES[h.side], table.concat(parts, " · "))
+  return string.format("%s (%s): %s", name, GW.HOUSE_NAMES[h.side], table.concat(parts, GW.SEP))
 end
 
-local HELP =
-  "/gw status · /gw price [item] · /gw sell · /gw buy · /gw auctions · /gw sales · /gw scan · /gw lists · /gw watch · /gw gaps · /gw craft · /gw add [item] · /gw config · /gw minimap · /gw welcome · /gw bug"
+local HELP = table.concat({
+  "/gw status",
+  "/gw price [item]",
+  "/gw sell",
+  "/gw buy",
+  "/gw auctions",
+  "/gw sales",
+  "/gw scan",
+  "/gw lists",
+  "/gw watch",
+  "/gw gaps",
+  "/gw craft",
+  "/gw add [item]",
+  "/gw config",
+  "/gw minimap",
+  "/gw welcome",
+  "/gw bug",
+}, GW.SEP)
 
 -- /gw and /goldwright. No command (or "status") prints the house and pack state; other commands
 -- open tabs and windows defined in later files, when they exist.

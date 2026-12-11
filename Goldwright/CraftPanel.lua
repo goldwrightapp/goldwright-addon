@@ -1,9 +1,9 @@
 --- The Goldwright Crafting panel beside Blizzard's profession window (ProfessionsFrame): the open
---- profession's recipes with a profit badge each (CRAFT-1), sortable by profit or name, and the
---- selected recipe's materials, cost, output value, profit after the cut and sell rate (CRAFT-2),
---- with currencies such as Merchant's Favor listed apart from gold (CRAFT-3), and for gear that can be
---- disenchanted what disenchanting it is worth (goldwright-addon #73, Disenchant.lua). Rules without
---- UI live in Crafting.lua.
+--- profession's recipes with a profit badge each (CRAFT-1), sortable by profit or name and filtered by
+--- name (goldwright-addon #91), and the selected recipe's materials, cost, output value, profit after
+--- the cut and sell rate (CRAFT-2), with currencies such as Merchant's Favor listed apart from gold
+--- (CRAFT-3), and for gear that can be disenchanted what disenchanting it is worth (goldwright-addon
+--- #73, Disenchant.lua). Rules without UI live in Crafting.lua.
 ---
 --- Read-only and taint-safe: the panel is our own window anchored beside ProfessionsFrame. It never
 --- hooks or changes Blizzard's frames or recipe rows, assigns no Blizzard globals and calls no
@@ -18,6 +18,8 @@ local LIST_W = 300
 local MAX_MATS = 8 -- material rows shown (Forever recipes seen in game use at most 4)
 local REFRESH_DELAY = 0.2 -- seconds: TRADE_SKILL_LIST_UPDATE fires in bursts
 local NAMES_DELAY = 0.5 -- seconds: item names arrive one GET_ITEM_INFO_RECEIVED at a time
+local STATUS_FONT = "GameFontDisableSmall" -- the status line at the bottom
+local statusSmall -- its font one point smaller (smallStatusFont); false = the client can't make one
 local GAP, MIN_GAP = 60, 6 -- pixels right of the profession window: clear of its side tabs, less if the screen is narrow
 local ANCHOR_TRIES, ANCHOR_DELAY = 10, 0.1 -- wait up to a second for the profession window to show
 
@@ -31,13 +33,15 @@ local onDragStop -- defined with the anchoring below; the window built before it
 --- State of the Crafting panel.
 ---@class CraftState
 ---@field open boolean the profession window is open (between TRADE_SKILL_SHOW and TRADE_SKILL_CLOSE)
+---@field autoPending boolean|nil opening on its own waits for the recipe list (#48)
 ---@field rows GoldwrightRecipeRow[] the recipe list, in display order
 ---@field hidden number unlearned recipes left out of the list
 ---@field offset number scroll offset into rows
 ---@field sel number|nil recipe id of the selected recipe
 ---@field token number bumped to cancel pending refresh timers
 ---@field namesToken number bumped to cancel pending redraws for item names
-local state = { open = false, rows = {}, hidden = 0, offset = 0, token = 0, namesToken = 0 }
+---@field filter string text typed in the filter box: only recipes whose name has it are listed (#91)
+local state = { open = false, rows = {}, hidden = 0, offset = 0, token = 0, namesToken = 0, filter = "" }
 
 --- The list order setting: "profit" (default) or "name".
 ---@return string by
@@ -135,10 +139,16 @@ end
 ---@param p GoldwrightCraftPrice
 ---@return string|nil text with a trailing space, nil when close to normal or not known
 local function listedNote(p)
-  local now, normal = p.outputNow, p.outputIsNormal and p.outputUnit
+  local now, normal = p.outputNow, p.outputNormal
   if not (now and normal and normal > 0) then return nil end
   local pct = (now / normal - 1) * 100
   if math.abs(pct) < GW.Opt("signalPct") then return nil end
+  if p.outputBasis == "now" then -- valued at today's listings (#90): the normal price stays visible
+    local fmt = pct > 0 and L["Its normal price is %s, below today's lowest listing."]
+      or L["Its normal price is %s, above today's lowest listing."]
+    return string.format(fmt, GW.Money(math.floor(normal + 0.5))) .. " "
+  end
+  if p.outputBasis ~= "normal" then return nil end
   local fmt = pct > 0 and L["Listed now at %s, above its normal price."]
     or L["Listed now at %s, below its normal price."]
   return string.format(fmt, GW.Money(math.floor(now + 0.5))) .. " "
@@ -229,6 +239,8 @@ local function renderList()
   end
   if n > 0 then
     panel.empty:SetText("")
+  elseif state.filter ~= "" then
+    panel.empty:SetText(string.format(L["No recipes match “%s”."], state.filter))
   elseif state.hidden > 0 then
     panel.empty:SetText(L["No learned recipes yet. Click Show Unlearned to see the rest."])
   else
@@ -237,11 +249,9 @@ local function renderList()
   panel.sortProfit:SetEnabled(sortBy() ~= "profit")
   panel.sortName:SetEnabled(sortBy() ~= "name")
   panel.unlearned:SetText(showUnlearned() and L["Hide Unlearned"] or L["Show Unlearned"])
-  panel.house:SetText(string.format(L["Prices: %s"], houseName(GW.CraftSide())))
-  panel.house:SetShown(GW.House().side ~= "N")
   local shownText = GW.Plural(n, "%d recipe", "%d recipes")
   if state.hidden > 0 then
-    shownText = shownText .. " · " .. string.format(L["%s not learned hidden"], GW.Number(state.hidden))
+    shownText = shownText .. GW.SEP .. string.format(L["%s not learned hidden"], GW.Number(state.hidden))
   end
   panel.count:SetText(shownText)
 end
@@ -307,7 +317,7 @@ local function renderDisenchant(d, rec, p)
   end
   local text = table.concat(priced, ", ")
   if #unpriced > 0 then
-    text = text .. " · " .. string.format(L["Not counted, no price data: %s"], table.concat(unpriced, ", "))
+    text = text .. GW.SEP .. string.format(L["Not counted, no price data: %s"], table.concat(unpriced, ", "))
   end
   line.sub:SetText(text)
   return true
@@ -349,7 +359,7 @@ local function renderDetail()
   else
     makes = L["Makes no item to sell."]
   end
-  if not rec.learned then makes = makes .. " · " .. L["Not learned"] end
+  if not rec.learned then makes = makes .. GW.SEP .. L["Not learned"] end
   d.makes:SetText(makes)
 
   -- materials table: name ×qty | cost | house
@@ -392,9 +402,11 @@ local function renderDetail()
   end
   if p.value then
     local each = p.avgQty == 1 and "" or string.format(" (%s × %s)", qtyText(p.avgQty), GW.Money(p.outputUnit))
-    -- what the value is based on (#72): the normal price, or today's for an item without history
-    local basis = p.outputIsNormal and L["normal price"] or L["today's price, no history yet"]
-    setLine(d.lines.value, GW.Money(p.value) .. each .. " · " .. basis)
+    -- what the value is based on (#72): the normal price, today's listings (the setting, #90), or
+    -- today's for an item without history
+    local basis = ({ normal = L["normal price"], now = L["lowest now"] })[p.outputBasis]
+      or L["today's price, no history yet"]
+    setLine(d.lines.value, GW.Money(p.value) .. each .. GW.SEP .. basis)
     setLine(
       d.lines.cut,
       string.format(
@@ -422,25 +434,72 @@ end
 ---@return string
 local function currentTab() return GoldwrightDB and GoldwrightDB.craftTab == "level" and "level" or "recipes" end
 
---- The data status line under the panel.
-local function renderStatus()
-  local pack = GW.Pack and GW.Pack()
-  if pack then
-    -- Deposits matter to the recipes' profit, not to levelling (#69).
-    local text = currentTab() == "level" and L["Market values from Goldwright Data, snapshot %s."]
-      or L["Market values from Goldwright Data, snapshot %s. Deposits not included."]
-    panel.status:SetText(string.format(text, GW.Age(pack.snapshotAt)))
-  else
-    panel.status:SetText(L["No data pack: install Goldwright Data for prices."])
+--- The status line's font one point smaller, for a line too long for the panel; nil when the client
+--- can't make one.
+---@return table|nil font
+local function smallStatusFont()
+  if statusSmall == nil then
+    statusSmall = false
+    local base = _G[STATUS_FONT]
+    if CreateFont and base and base.GetFont then
+      local path, size, flags = base:GetFont()
+      if path and size then
+        local f = CreateFont("GoldwrightCraftStatusSmall")
+        f:SetFontObject(base)
+        f:SetFont(path, size - 1, flags or "")
+        statusSmall = f
+      end
+    end
   end
+  return statusSmall or nil
+end
+
+--- Shows `text` in the status line, one point smaller when it is wider than the panel.
+---@param text string
+local function setStatus(text)
+  panel.status:SetFontObject(STATUS_FONT)
+  panel.status:SetText(text)
+  if panel.status:GetStringWidth() > W - 28 then
+    local small = smallStatusFont()
+    if small then panel.status:SetFontObject(small) end
+  end
+end
+
+--- The data status line under the panel: where the market values come from (#93), at the house the
+--- panel prices at. Sentences in a row, without a space in Chinese.
+local function renderStatus()
+  local src = GW.MarketSource(GW.CraftSide())
+  if not src then return setStatus(L["No data pack: install Goldwright Data for prices."]) end
+  local text
+  if src.source == "scan" then
+    text = src.searches and L["Market values from your full scan, %s, and your searches."]
+      or L["Market values from your full scan, %s."]
+  else
+    text = src.searches and L["Market values from Goldwright Data, snapshot %s, and your searches."]
+      or L["Market values from Goldwright Data, snapshot %s."]
+  end
+  local parts = { string.format(text, GW.Age(src.at)) }
+  -- the normal price is history, only in Goldwright Data: worth saying once anything else is newer
+  if src.source == "scan" or src.searches then parts[#parts + 1] = L["Normal prices from Goldwright Data."] end
+  -- deposits matter to the recipes' profit, not to levelling (#69)
+  if currentTab() ~= "level" then parts[#parts + 1] = L["Deposits not included."] end
+  local gap = (GW.LOCALE == "zhCN" or GW.LOCALE == "zhTW") and "" or " "
+  setStatus(table.concat(parts, gap))
 end
 
 --- Redraws everything.
 local function render()
   if not panel then return end
-  UI.SetTitle(panel, "Goldwright · " .. (GW.ProfessionName() or L["Crafting"]))
+  UI.SetTitle(panel, "Goldwright" .. GW.SEP .. (GW.ProfessionName() or L["Crafting"]))
+  -- the house switch belongs to both tabs: drawn here, not with the list (#95)
+  panel.house:SetText(string.format(L["Prices: %s"], houseName(GW.CraftSide())))
+  panel.house:SetShown(GW.House().side ~= "N")
   renderStatus()
-  if currentTab() == "level" then return end
+  if currentTab() == "level" then
+    -- a house switch or new prices redraw the plan's costs too (#95); the plan itself stays
+    if GW.LevelView and GW.LevelView.Refresh then GW.LevelView.Refresh() end
+    return
+  end
   renderList()
   renderDetail()
 end
@@ -455,7 +514,7 @@ local function showTab(key)
     UI.SetSelected(b, b.key == key)
   end
   panel.recipesView:SetShown(not level)
-  for _, b in ipairs({ panel.sortProfit, panel.sortName, panel.unlearned }) do
+  for _, b in ipairs({ panel.sortProfit, panel.sortName, panel.unlearned, panel.filter }) do
     b:SetShown(not level)
   end
   if GW.LevelView then
@@ -479,6 +538,15 @@ end
 local function refresh()
   if not panel then return end
   state.rows, state.hidden = GW.CraftRows(sortBy(), showUnlearned())
+  -- the filter box (#91): plain text, any case, anywhere in the name
+  local want = state.filter:lower()
+  if want ~= "" then
+    local kept = {}
+    for _, r in ipairs(state.rows) do
+      if (r.recipe.name or ""):lower():find(want, 1, true) then kept[#kept + 1] = r end
+    end
+    state.rows = kept
+  end
   if not selectedRow() then state.sel = state.rows[1] and state.rows[1].recipe.id or nil end
   render()
 end
@@ -553,6 +621,29 @@ local function createPanel()
     if GW.OpenSettings then GW.OpenSettings() end
   end)
   gear:SetPoint("TOPRIGHT", -14, -30)
+  -- Filter the open profession's recipes by name (#91). Only this profession's: to look up any
+  -- item's value there's the Buy tab.
+  panel.filter = UI.NewEditBox(panel)
+  panel.filter:SetSize(130, 20)
+  panel.filter:SetPoint("RIGHT", gear, "LEFT", -10, 0)
+  panel.filter:SetAutoFocus(false)
+  panel.filter:SetMaxLetters(40)
+  panel.filter.placeholder = fs(panel.filter, "GameFontDisable", "LEFT")
+  panel.filter.placeholder:SetPoint("LEFT", 2, 0)
+  panel.filter.placeholder:SetText(L["Filter recipes"])
+  panel.filter:SetScript("OnTextChanged", function(self)
+    local text = self:GetText() or ""
+    self.placeholder:SetShown(text == "")
+    if text == state.filter then return end
+    state.filter = text
+    state.offset = 0
+    refresh()
+  end)
+  panel.filter:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  panel.filter:SetScript("OnEscapePressed", function(self)
+    self:SetText("")
+    self:ClearFocus()
+  end)
 
   local inset = panel.Inset or panel
   if panel.Inset then
@@ -704,7 +795,7 @@ local function createPanel()
   d.note:SetWidth(colW)
   placeLines(d, false)
 
-  panel.status = fs(panel, "GameFontDisableSmall", "LEFT")
+  panel.status = fs(panel, STATUS_FONT, "LEFT")
   panel.status:SetPoint("BOTTOMLEFT", 14, 10)
 
   panel:SetScript("OnShow", onShow)
@@ -797,6 +888,20 @@ end
 ---------------------------------------------------------------------------
 -- events
 ---------------------------------------------------------------------------
+-- Gathering professions with nothing to craft (#48): Herbalism, Skinning (skill line ids). Mining
+-- opens Smelting, which has recipes; Fishing has Camping on Forever.
+local NO_RECIPES = { [182] = true, [393] = true }
+
+--- Whether the open profession has recipes to show, for opening the panel on its own (#48): not a
+--- gathering profession without recipes, and its recipe list isn't empty (it can still be loading).
+---@return boolean
+local function hasRecipes()
+  local api = C_TradeSkillUI
+  local ok, info = pcall(function() return api and api.GetBaseProfessionInfo and api.GetBaseProfessionInfo() end)
+  if ok and type(info) == "table" and NO_RECIPES[info.professionID] then return false end
+  return #GW.RecipeIDs() > 0
+end
+
 local ev = CreateFrame("Frame")
 for _, e in ipairs({
   "TRADE_SKILL_SHOW",
@@ -810,17 +915,35 @@ end
 ev:SetScript("OnEvent", function(_, event)
   if event == "TRADE_SKILL_SHOW" then
     state.open = true
+    state.autoPending = false
     -- A moment later, so Blizzard's window is shown and placed first (like the Sell panel). With
-    -- the setting off it waits for /gw craft.
-    if GW.Opt("craftAutoShow") then C_Timer.After(0.1, function()
-      if state.open then showPanel() end
-    end) end
+    -- the setting off it waits for /gw craft. A profession without recipes doesn't open it (#48);
+    -- while its recipe list is still loading, the list's update decides.
+    if GW.Opt("craftAutoShow") then
+      C_Timer.After(0.1, function()
+        if not state.open then return end
+        if hasRecipes() then
+          showPanel()
+        else
+          state.autoPending = true
+        end
+      end)
+    end
   elseif event == "TRADE_SKILL_CLOSE" then
     state.open = false
+    state.autoPending = false
     state.token = state.token + 1
     if panel then panel:Hide() end
   elseif event == "TRADE_SKILL_LIST_UPDATE" or event == "TRADE_SKILL_DATA_SOURCE_CHANGED" then
-    if event == "TRADE_SKILL_DATA_SOURCE_CHANGED" then state.offset = 0 end
+    if state.autoPending and state.open and hasRecipes() then -- the list arrived late (#48)
+      state.autoPending = false
+      showPanel()
+    end
+    if event == "TRADE_SKILL_DATA_SOURCE_CHANGED" then -- another profession: start from the top, unfiltered
+      state.offset = 0
+      state.filter = ""
+      if panel then panel.filter:SetText("") end
+    end
     scheduleRefresh(REFRESH_DELAY)
   elseif event == "GET_ITEM_INFO_RECEIVED" then
     if not (panel and panel:IsShown()) then return end

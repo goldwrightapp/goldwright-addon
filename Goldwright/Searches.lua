@@ -58,6 +58,21 @@ function GW.UnpackSearch(s)
   return GW.N36(at), rest
 end
 
+--- Whether a house has item searches newer than `since`: their prices win over the data pack and
+--- the full scan (GW.ItemData), so the Crafting panel says they are included (goldwright-addon #93).
+---@param side string "A", "H" or "N"
+---@param since number server time the searches must be newer than
+---@return boolean
+function GW.HasSearchesSince(side, since)
+  local t = GW.HouseSearches()[side]
+  if not t then return false end
+  for _, s in pairs(t) do
+    local at = GW.UnpackSearch(s)
+    if at and at > since then return true end
+  end
+  return false
+end
+
 --- The newest time a house's search must beat to count: its full scan, and for this region and
 --- ruleset the data pack.
 ---@param hk string house key ("US_Normal:A")

@@ -18,7 +18,10 @@ if GW.LOCALE == "enGB" then GW.LOCALE = "enUS" end
 
 --- Symbols the client's game font can't draw (it shows an empty box instead), per language, with
 --- what to show in their place (goldwright-addon #82). Checked in game with /gwdev glyphs.
-local GLYPH_FIXES = {}
+local GLYPH_FIXES = {
+  -- the Russian game font has no middle dot "·" (seen in players' screenshots, 2026-12-02)
+  ruRU = { ["\194\183"] = "-" },
+}
 local glyphFixes = GLYPH_FIXES[GW.LOCALE]
 
 --- The text with every symbol the client's font can't draw replaced; unchanged for most languages.

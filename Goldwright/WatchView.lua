@@ -91,7 +91,7 @@ end
 --- Builds the window: summary, up to MAX_LINES lines (mouse wheel scrolls), footer with Close.
 local function create()
   window = UI.Window("GoldwrightWatchFrame", W, TOP + BOTTOM + LINE_H, {
-    title = "Goldwright · " .. L["Price watch"],
+    title = "Goldwright" .. GW.SEP .. L["Price watch"],
     strata = "DIALOG",
     movable = true,
   })

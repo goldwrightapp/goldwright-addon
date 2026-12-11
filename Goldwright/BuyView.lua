@@ -116,7 +116,8 @@ local renderRecent, renderSuggest
 --- variant (#58) is looked up as itself: its own prices, and only its own listings.
 ---@param key number|string item id, or "id:bonus" for a gear variant ("4575:12727")
 ---@param link string|nil item link (its name in the player's language; a suffixed link picks its variant)
-function GW.BuyView.LookUp(key, link)
+---@param qty number|nil quantity to put in the Buy box (a shopping list's Want, #103)
+function GW.BuyView.LookUp(key, link, qty)
   local id, bonus = GW.ItemNames.SplitKey(key)
   if type(id) ~= "number" then return end
   local variant = bonus and table.concat(bonus, ":") or nil
@@ -159,6 +160,10 @@ function GW.BuyView.LookUp(key, link)
     quality = quality,
     count = countOf(id, variant),
   })
+  if qty and buyCol and not (p and p.confirming) then
+    buyCol.qty:SetText(tostring(qty))
+    GW.BuyView.QuantityChanged()
+  end
   if renderRecent then renderRecent() end
 end
 
@@ -252,7 +257,7 @@ end
 
 renderRecent = function()
   local r = recent()
-  lookupCard.recentCap:SetText(string.format("%s · %d", L["Recent"], #r))
+  lookupCard.recentCap:SetText(string.format(GW.Glyphs("%s · %d"), L["Recent"], #r))
   local sel = sel
   for i, row in ipairs(recentRows) do
     local key = r[i]

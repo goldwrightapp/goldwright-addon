@@ -8,7 +8,8 @@
 --- The plan is worked out when the tab first opens for a profession (or on Re-plan) and kept in
 --- GoldwrightDB.levelPlans per character and profession, so it doesn't change under the player after
 --- they've bought materials. Steps already done are dimmed, the current one is marked, and the have /
---- need column follows the bags (and bank, as far as the client knows it).
+--- need column follows the bags (and bank, as far as the client knows it) and the skill: materials of
+--- steps already done drop out (#101).
 ---
 --- Read-only: only our own frames; client getters only (C_TradeSkillUI.GetRecipeInfo, GetItemCount,
 --- item info, C_Map.GetAreaInfo, UnitName).
@@ -214,9 +215,94 @@ local function rankText(s)
   else
     how = string.format(L["At the trainer · %s"], GW.Money(s.cost or r.cost))
   end
-  local text = string.format(L["Skill cap %d: %s rank"], s.from, (RANK_NAMES[r.name] or r.name)) .. " · " .. how
-  if s.levelShort then text = text .. " · " .. string.format(L["needs level %d"], r.level) end
+  local text = string.format(L["Skill cap %d: %s rank"], s.from, (RANK_NAMES[r.name] or r.name)) .. GW.SEP .. how
+  if s.levelShort then text = text .. GW.SEP .. string.format(L["needs level %d"], r.level) end
   return text
+end
+
+--- A zone's name in the player's language ("" when unknown).
+---@param zone number|nil area id
+---@return string|nil
+local function zoneName(zone)
+  if not zone or zone <= 0 or not (C_Map and C_Map.GetAreaInfo) then return nil end
+  local ok, name = pcall(C_Map.GetAreaInfo, zone)
+  return ok and type(name) == "string" and name ~= "" and name or nil
+end
+
+--- "Name in Zone", or the name alone when the zone is unknown.
+---@param name string
+---@param zone number|nil
+---@return string
+local function atZone(name, zone)
+  local z = zoneName(zone)
+  return z and string.format(L["%s in %s"], name, z) or name
+end
+
+--- A faction's name in the player's language, else the English name from the data.
+---@param id number faction id
+---@param fallback string|nil
+---@return string
+local function factionName(id, fallback)
+  local name
+  if C_Reputation and C_Reputation.GetFactionDataByID then
+    local ok, d = pcall(C_Reputation.GetFactionDataByID, id)
+    name = ok and type(d) == "table" and d.name or nil
+  end
+  if not name and GetFactionInfoByID then
+    local ok, n = pcall(GetFactionInfoByID, id)
+    name = ok and n or nil
+  end
+  if type(name) ~= "string" or name == "" then name = fallback end
+  return (name and name ~= "") and name or string.format(L["Faction %s"], id)
+end
+
+--- Where a pattern (recipe item) comes from, for the player's faction (#100): a vendor (with its
+--- zone), one of WoW Forever's recipe vendors (with its currency price), a quest, a creature, a world
+--- drop, a chest or a container; then the reputation it needs. "Source not known yet" when no source
+--- lists it.
+---@param p table|nil GW.RecipePattern
+---@return string
+function GW.PatternWhere(p)
+  local horde = UnitFactionGroup and UnitFactionGroup("player") == "Horde"
+  local mine = function(v) return (horde and v.horde) or (not horde and v.alliance) end
+  local where, rep
+  for _, v in ipairs(p and p.vendors or {}) do
+    if mine(v) then
+      where = atZone(v.name, v.zone)
+      break
+    end
+  end
+  local order = { "forever", "quest", "drop", "world", "object", "container" }
+  for _, kind in ipairs(order) do
+    if where then break end
+    for _, src in ipairs(p and p.sources or {}) do
+      if src.kind == kind and (kind ~= "forever" or mine(src)) then
+        if kind == "forever" then
+          where = src.name .. GW.SEP .. string.format("%d %s", src.amount or 0, GW.CurrencyName(src.currency))
+        elseif kind == "quest" then
+          where = string.format(L["Quest: %s"], src.name)
+        elseif kind == "drop" then
+          where = string.format(L["Drops from %s"], atZone(src.name, src.zone))
+        elseif kind == "world" then
+          where = L["World drop"]
+        elseif kind == "object" then
+          where = string.format(L["Found in %s"], atZone(src.name, src.zone))
+        else
+          where = string.format(L["Found in %s"], itemName(src.item))
+        end
+        break
+      end
+    end
+  end
+  for _, src in ipairs(p and p.sources or {}) do
+    if src.kind == "rep" then
+      local standing = _G["FACTION_STANDING_LABEL" .. ((src.standing or 0) + 1)] or tostring(src.standing)
+      rep = string.format(L["Needs %s with %s"], standing, factionName(src.faction, src.name))
+      break
+    end
+  end
+  where = where or L["Source not known yet"]
+  return rep and (where .. GW.SEP .. rep) or where
 end
 
 --- The second line of a craft step: how to learn it, and anything to craft first.
@@ -227,17 +313,8 @@ local function stepSub(s)
   if s.learn and not knowsNow(s.spell) then
     if s.learn.pattern then
       local p = GW.RecipePattern and GW.RecipePattern(state.plan.skillLine, s.spell)
-      local horde = UnitFactionGroup and UnitFactionGroup("player") == "Horde"
-      local where
-      for _, v in ipairs(p and p.vendors or {}) do
-        if (horde and v.horde) or (not horde and v.alliance) then
-          local zone = C_Map and C_Map.GetAreaInfo and v.zone > 0 and C_Map.GetAreaInfo(v.zone)
-          where = zone and string.format(L["%s in %s"], v.name, zone) or v.name
-          break
-        end
-      end
       local price = s.learn.cost and money(s.learn.cost) or L["price unknown"]
-      parts[#parts + 1] = string.format(L["Pattern · %s"], price) .. (where and (" · " .. where) or "")
+      parts[#parts + 1] = string.format(L["Pattern · %s"], price) .. GW.SEP .. GW.PatternWhere(p)
     else
       parts[#parts + 1] = s.learn.cost and string.format(L["Learn at a trainer · %s"], GW.Money(s.learn.cost))
         or L["Learn at a trainer"]
@@ -245,13 +322,25 @@ local function stepSub(s)
   else
     parts[#parts + 1] = L["Known"]
   end
+  -- Anything to craft first; one still to learn at a trainer first of all (#49: Smelt Tin for Bronze).
+  local later = {}
   for _, i in ipairs(s.intermediates or {}) do
-    parts[#parts + 1] = string.format(L["first craft %d× %s"], i.crafts, (recipeInfo(i.spell)))
+    local name = (recipeInfo(i.spell))
+    if i.learn and not knowsNow(i.spell) then
+      local price = i.learn.cost and GW.Money(i.learn.cost) or L["price unknown"]
+      parts[#parts + 1] = string.format(L["first craft %d× %s (learn at a trainer · %s)"], i.crafts, name, price)
+    else
+      later[#later + 1] = string.format(L["first craft %d× %s"], i.crafts, name)
+    end
   end
-  return table.concat(parts, " · ")
+  for _, text in ipairs(later) do
+    parts[#parts + 1] = text
+  end
+  return table.concat(parts, GW.SEP)
 end
 
---- The route's rows: the steps, then a note where no recipe gives points any more.
+--- The route's rows: the steps (gather steps where no recipe gives points, #49), then a note where
+--- no recipe gives points any more.
 ---@return table[]
 local function routeRows()
   local t = {}
@@ -323,23 +412,23 @@ local function fillDetail(d, s)
     mats[#mats + 1] = rg[2] .. " " .. itemName(rg[1])
   end
   local each = table.concat(mats, ", ")
-  if s.costPerCraft then each = each .. " · " .. money(s.costPerCraft) end
-  if s.vendorEach then each = each .. " · " .. string.format(L["a vendor pays %s"], money(s.vendorEach)) end
+  if s.costPerCraft then each = each .. GW.SEP .. money(s.costPerCraft) end
+  if s.vendorEach then each = each .. GW.SEP .. string.format(L["a vendor pays %s"], money(s.vendorEach)) end
   d.each:SetText(each)
   local step = {}
   for _, rg in ipairs(r.reagents) do
     step[#step + 1] = string.format("%s %d / %d", itemName(rg[1]), have(rg[1]), rg[2] * safe)
   end
-  d.step:SetText(table.concat(step, " · "))
+  d.step:SetText(table.concat(step, GW.SEP))
 end
 
---- Draws one route row: a craft step, a rank to train or the gap note.
+--- Draws one route row: a craft step, a rank to train, points to gather (#49) or the gap note.
 ---@param row table
 ---@param s table
 ---@param skill number the character's skill now
 local function drawRow(row, s, skill)
   local craft = s.kind == "craft"
-  local done = craft and skill >= s.to or (s.kind == "rank" and skill > s.from)
+  local done = (craft or s.kind == "gather") and skill >= s.to or (s.kind == "rank" and skill > s.from)
   local current = not done and s.kind ~= "gap" and skill >= s.from and (s.kind == "rank" or skill < s.to)
   row.icon:SetShown(craft)
   row.sub:SetShown(craft)
@@ -355,9 +444,12 @@ local function drawRow(row, s, skill)
     row.sub:SetText(stepSub(s))
     row.count:SetText("×" .. (s.safe or s.crafts))
   else
-    row.range:SetText(tostring(s.from))
+    row.range:SetText(s.kind == "gather" and string.format("%d-%d", s.from, s.to) or tostring(s.from))
     row.name:SetPoint("LEFT", 68, 0)
-    if s.kind == "rank" then
+    if s.kind == "gather" then
+      row.name:SetText(L["Mine ore nodes: smelting gives no points here"])
+      setColor(row.name, T.muted)
+    elseif s.kind == "rank" then
       row.name:SetText(rankText(s))
       setColor(row.name, (s.levelShort or current) and T.warnText or T.muted)
     else
@@ -443,7 +535,7 @@ local function renderShopping()
   local function listed(item) return GW.LevelListed(item, side) end
   local list, total = {}, 0
   if plan then
-    list, total = GW.LevelPlanShopping(plan, have, price, listed)
+    list, total = GW.LevelPlanShopping(plan, have, price, listed, GW.ProfessionSkill(plan.skillLine))
   end
   state.shopping = list
   state.matOffset = math.max(0, math.min(state.matOffset, #list - MAT_ROWS))
@@ -538,13 +630,22 @@ local function renderSummary(plan, showStats)
         recipes = recipes + 1
       end
     end
+    for _, i in ipairs(s.intermediates or {}) do
+      if i.learn and not knowsNow(i.spell) then recipes = recipes + 1 end
+    end
   end
   view.crafts:SetText(GW.Number and GW.Number(crafts) or tostring(crafts))
   local learn = {}
   if patterns > 0 then learn[#learn + 1] = GW.Plural(patterns, "%d pattern", "%d patterns") end
   if recipes > 0 then learn[#learn + 1] = GW.Plural(recipes, "%d recipe", "%d recipes") end
   view.learn:SetText(#learn > 0 and table.concat(learn, ", ") or L["Nothing"])
-  local _, total = GW.LevelPlanShopping(plan, have, function(item) return (GW.MaterialPrice(item, GW.CraftSide())) end)
+  local _, total = GW.LevelPlanShopping(
+    plan,
+    have,
+    function(item) return (GW.MaterialPrice(item, GW.CraftSide())) end,
+    nil,
+    GW.ProfessionSkill(plan.skillLine)
+  )
   view.about:SetText(money(total))
 end
 
@@ -558,7 +659,7 @@ local function render()
       msg = L["The game didn't say your skill in this profession. Close the profession window and open it again."]
     else
       msg =
-        L["Level up covers Alchemy, Blacksmithing, Enchanting, Engineering, Leatherworking, Tailoring and First Aid."]
+        L["Level up covers Alchemy, Blacksmithing, Enchanting, Engineering, Leatherworking, Tailoring, First Aid, Mining and Cooking."]
     end
   elseif plan.from >= plan.to and plan.to < 300 then
     msg = string.format(L["You reached %d. Pick a higher target to plan further."], plan.to)
@@ -573,6 +674,7 @@ local function render()
   renderSummary(plan, msg == nil)
   if not plan or msg then return end
   view.routeNote:SetText(ROUTE_NOTES[plan.route or "cheapest"] or ROUTE_NOTES.cheapest) -- older plans: cheapest
+  view.gatherNote:SetShown(GW.PROFESSION_GATHER[plan.skillLine] == true)
   renderSteps()
   renderShopping()
 end
@@ -701,10 +803,16 @@ local function buildRoute(body)
   card:SetPoint("TOPLEFT", 6, CARDS_TOP)
   card:SetPoint("BOTTOMLEFT", 6, 6)
   card:SetWidth(STEP_W)
-  UI.Caption(card, L["Route"], 12, -9)
+  local caption = UI.Caption(card, L["Route"], 12, -9)
   local head = UI.Text(card, "GameFontDisableSmall", "faint", "RIGHT")
   head:SetPoint("TOPRIGHT", -14, -11)
   head:SetText(L["crafts"])
+  -- Mining (#49): the plan is the smelting route; the other way up, between the caption and "crafts".
+  view.gatherNote = UI.Text(card, "GameFontDisableSmall", "faint", "LEFT")
+  view.gatherNote:SetPoint("LEFT", caption, "RIGHT", 12, 0)
+  view.gatherNote:SetPoint("RIGHT", head, "LEFT", -12, 0)
+  view.gatherNote:SetWordWrap(false)
+  view.gatherNote:SetText(L["Mining ore nodes raises the skill too."])
   view.routeFoot = UI.Text(card, "GameFontDisableSmall", "faint", "LEFT")
   view.routeFoot:SetPoint("BOTTOMLEFT", 12, 7)
 
@@ -946,13 +1054,19 @@ function GW.LevelView.Show(parent)
   if state.plan then
     local skill = GW.ProfessionSkill(state.plan.skillLine) or state.plan.from
     for i, s in ipairs(state.plan.steps) do
-      if s.kind == "craft" and skill < s.to then
+      if (s.kind == "craft" or s.kind == "gather") and skill < s.to then
         state.stepOffset = math.max(0, i - 2)
         break
       end
     end
   end
   render()
+end
+
+--- Redraws the tab when it is shown, with the current prices at the house the panel prices at (the
+--- Crafting window's Prices switch, #95). The plan stays until Re-plan.
+function GW.LevelView.Refresh()
+  if view and view:IsShown() then render() end
 end
 
 --- Hides the tab.

@@ -50,7 +50,11 @@ local patterns = {}
 ---@param skillLine number base profession skill line
 ---@param spell number recipe spell id
 ---@return table|nil pattern { items = {id, ...} (vendor-sold first), skill, A, H (cheapest vendor price
----  per faction in copper, nil = no vendor), limited, vendors = { {name, zone, alliance, horde}, ... } }
+---  per faction in copper, nil = no vendor), limited, vendors = { {name, zone, alliance, horde}, ... },
+---  sources = { {kind, ...}, ... } (#100: where else it comes from, most useful first; kind "forever"
+---  {name, amount, currency, alliance, horde}, "quest" {name, zone}, "drop" {name, zone}, "world",
+---  "object" {name, zone}, "container" {item}; "rep" {faction, standing, name} is the reputation the
+---  item needs) }
 function GW.RecipePattern(skillLine, spell)
   local key = skillLine .. ":" .. spell
   if patterns[key] ~= nil then return patterns[key] or nil end
@@ -59,7 +63,8 @@ function GW.RecipePattern(skillLine, spell)
     patterns[key] = false
     return nil
   end
-  local items, skill, a, h, limited, vendors = string.match(packed, "^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),(.*)$")
+  local items, skill, a, h, limited, vendors, sources =
+    string.match(packed, "^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),?(.*)$")
   local p = {
     items = {},
     skill = tonumber(skill) or 0,
@@ -67,6 +72,7 @@ function GW.RecipePattern(skillLine, spell)
     H = tonumber(h),
     limited = limited == "1",
     vendors = {},
+    sources = {},
   }
   for id in string.gmatch(items or "", "%d+") do
     p.items[#p.items + 1] = tonumber(id)
@@ -78,6 +84,36 @@ function GW.RecipePattern(skillLine, spell)
       alliance = sides:find("A", 1, true) ~= nil,
       horde = sides:find("H", 1, true) ~= nil,
     }
+  end
+  for token in string.gmatch(sources or "", "[^;]+") do
+    local f = {}
+    for v in string.gmatch(token .. "@", "([^@]*)@") do
+      f[#f + 1] = v
+    end
+    local kind, src = f[1], nil
+    if kind == "F" then
+      src = {
+        kind = "forever",
+        name = f[2],
+        amount = tonumber(f[3]),
+        currency = tonumber(f[4]),
+        alliance = (f[5] or ""):find("A", 1, true) ~= nil,
+        horde = (f[5] or ""):find("H", 1, true) ~= nil,
+      }
+    elseif kind == "Q" then
+      src = { kind = "quest", name = f[2], zone = tonumber(f[3]) or 0 }
+    elseif kind == "D" then
+      src = { kind = "drop", name = f[2], zone = tonumber(f[3]) or 0 }
+    elseif kind == "W" then
+      src = { kind = "world", count = tonumber(f[2]) }
+    elseif kind == "O" then
+      src = { kind = "object", name = f[2], zone = tonumber(f[3]) or 0 }
+    elseif kind == "C" then
+      src = { kind = "container", item = tonumber(f[2]) }
+    elseif kind == "R" then
+      src = { kind = "rep", faction = tonumber(f[2]), standing = tonumber(f[3]) or 0, name = f[4] }
+    end
+    if src then p.sources[#p.sources + 1] = src end
   end
   patterns[key] = p
   return p

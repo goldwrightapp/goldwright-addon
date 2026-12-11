@@ -2,7 +2,9 @@
 --- is a window of its own, opened from the launcher, /gw sales, the Goldwright panel's Sales button
 --- and a button beside the mailbox (setting "mailButton"), where new sales come in. Shows totals for
 --- 7 / 30 / 90 days, best sellers, items that keep coming back unsold, and the latest events, of this
---- character or of all characters (the top bar, #79).
+--- character or of all characters (the top bar, #79). Two tabs (goldwright-addon #34): Overview (the
+--- summary) and Ledger, every sale, purchase, expired and cancelled auction in one table to sort and
+--- filter.
 local _, GW = ...
 local L = GW.L
 
@@ -14,10 +16,39 @@ local PERIODS = { 7, 30, 90 }
 local BEST_ROWS, BACK_ROWS, RECENT_ROWS = 12, 5, 6
 --- Items count as "keeps coming back" from this many returns, when at most this share sold.
 local BACK_MIN, BACK_MAX_RATE = 2, 0.5
+local LEDGER_ROWS, LEDGER_ROW_H = 17, 18
+local SORT_ARROW = "Interface\\Buttons\\UI-SortArrow"
 
 local view, window
 local period = 30
 local render, showIO -- defined below
+
+--- The Ledger tab's state (#34): the column it's sorted by, which kinds of event and which item
+--- names are shown, the scroll offset and the rows of the last draw.
+local led = {
+  sort = "t",
+  desc = true,
+  kinds = { sold = true, bought = true, expired = true, cancelled = true },
+  filter = "",
+  offset = 0,
+  rows = {},
+}
+local KINDS = { "sold", "bought", "expired", "cancelled" }
+local KIND_LABEL = { sold = L["Sold"], bought = L["Bought"], expired = L["Expired"], cancelled = L["Cancelled"] }
+--- The Ledger's columns; `key` is what a click on the header sorts by.
+local LEDGER_COLS = {
+  { key = "t", label = L["Date"], x = 16, w = 70 },
+  { key = "kind", label = L["Event"], x = 90, w = 80 },
+  { key = "item", label = L["Item"], x = 174, w = 200 },
+  { key = "qty", label = L["Quantity"], x = 378, w = 72, justify = "RIGHT" },
+  { key = "each", label = L["Each"], x = 456, w = 96, justify = "RIGHT" },
+  { key = "total", label = L["Total"], x = 558, w = 106, justify = "RIGHT" },
+  { key = "char", label = L["Character"], x = 676, w = 96 },
+}
+
+--- The Sales window's tab: "overview" (default) or "ledger".
+---@return string
+local function salesTab() return GoldwrightDB and GoldwrightDB.salesTab == "ledger" and "ledger" or "overview" end
 
 --- Everything below the top bar (whose sales are shown, Export and Import) starts this far down (#79).
 local TOP = 40
@@ -77,8 +108,8 @@ local function eventText(e, withChar)
   else
     what = string.format(L["Cancelled %s × %s"], GW.Number(e.qty), e.item)
   end
-  local line = GW.DateLabel(e.t) .. " · " .. what
-  if withChar and e.char then line = line .. " · |cff9fc3e8" .. e.char .. "|r" end
+  local line = GW.DateLabel(e.t) .. GW.SEP .. what
+  if withChar and e.char then line = line .. GW.SEP .. "|cff9fc3e8" .. e.char .. "|r" end
   return line
 end
 
@@ -100,6 +131,313 @@ local function fitButton(b, text)
   local f = b.GetFontString and b:GetFontString()
   local w = f and f.GetStringWidth and f:GetStringWidth() or 0
   b:SetWidth(math.max(90, math.floor(w + 28)))
+end
+
+---------------------------------------------------------------------------
+-- the Ledger (#34)
+---------------------------------------------------------------------------
+--- What an event brought in or cost: sales after the cut, purchases what was paid; nil for expired
+--- and cancelled auctions.
+---@param e GoldwrightLedgerEvent
+---@return number|nil copper
+local function eventTotal(e)
+  if e.kind == "sold" then return e.money - (e.cut or 0) end
+  if e.kind == "bought" then return e.money end
+  return nil
+end
+
+--- An event's item name in lower case, for the filter box and sorting by item: worked out once per
+--- event (weak keys: forgotten with the event).
+local lowered = setmetatable({}, { __mode = "k" })
+---@param e GoldwrightLedgerEvent
+---@return string
+local function lowerItem(e)
+  local s = lowered[e]
+  if not s then
+    s = (e.item or ""):lower()
+    lowered[e] = s
+  end
+  return s
+end
+
+--- An event's value in a column, for sorting.
+---@param e GoldwrightLedgerEvent
+---@param key string a LEDGER_COLS key
+---@return number|string|nil
+local function sortValue(e, key)
+  if key == "t" or key == "qty" then return e[key] end
+  if key == "total" then return eventTotal(e) end
+  if key == "each" then
+    local total = eventTotal(e)
+    return total and total / math.max(1, e.qty) or nil
+  end
+  if key == "kind" then return KIND_LABEL[e.kind] end
+  return key == "item" and lowerItem(e) or (e[key] or ""):lower()
+end
+
+--- The item an event is about, as a data key and name, when Goldwright knows its name.
+---@param name string
+---@return number|string|nil key
+local function itemKeyOf(name)
+  local want = name:lower()
+  for _, m in ipairs(GW.ItemNames.Match(name, 8)) do
+    if m.name:lower() == want then return m.key end
+  end
+  return nil
+end
+
+--- The events of the period and character choice, sorted by the Ledger's column. Each row's sort
+--- value is worked out once before sorting, not in every comparison: 90 days of a busy seller is
+--- tens of thousands of events. The sorted list is kept until the period, whose events, the column,
+--- the order or the record changes, so typing in the filter box and the kind buttons only filter it.
+---@param who GoldwrightLedgerWho|nil
+---@return GoldwrightLedgerEvent[]
+local function sortedEvents(who)
+  local all = GW.LedgerEvents(nil)
+  local first, last = all[1], all[#all]
+  local stamp = table.concat({
+    period,
+    who and who.char or "",
+    who and who.hk or "",
+    led.sort,
+    tostring(led.desc),
+    #all,
+    first and first.t or 0,
+    last and last.t or 0,
+    math.floor(GetServerTime() / 3600), -- the period's start moves on: read again every hour
+  }, "|")
+  if led.sorted and led.sortedStamp == stamp then return led.sorted end
+  local key, list = led.sort, {}
+  for i, e in ipairs(GW.LedgerEvents(period, who)) do
+    list[i] = { e = e, v = sortValue(e, key), t = e.t, i = i }
+  end
+  local desc = led.desc
+  table.sort(list, function(a, b)
+    local va, vb = a.v, b.v
+    if va == vb then -- ties: newest first, then the record's order
+      if a.t ~= b.t then return a.t > b.t end
+      return a.i < b.i
+    end
+    if va == nil then return false end -- no money (expired, cancelled): always last
+    if vb == nil then return true end
+    if desc then return va > vb end
+    return va < vb
+  end)
+  local sorted = {}
+  for n, x in ipairs(list) do
+    sorted[n] = x.e
+  end
+  led.sorted, led.sortedStamp = sorted, stamp
+  return sorted
+end
+
+--- The events of the period and character choice that pass the Ledger's filters, sorted.
+---@param who GoldwrightLedgerWho|nil
+---@return GoldwrightLedgerEvent[]
+local function ledgerRows(who)
+  local want, kinds, rows = led.filter:lower(), led.kinds, {}
+  for _, e in ipairs(sortedEvents(who)) do
+    if kinds[e.kind] and (want == "" or lowerItem(e):find(want, 1, true)) then rows[#rows + 1] = e end
+  end
+  return rows
+end
+
+--- Draws the Ledger's rows, headers and the line under it from led.rows.
+local function drawLedger()
+  local lv = view.ledger
+  local rows = led.rows
+  led.offset = math.max(0, math.min(led.offset, #rows - LEDGER_ROWS))
+  for _, h in ipairs(lv.heads) do
+    local on = h.key == led.sort
+    setColor(h.text, on and UI.WHITE or GREY)
+    h.arrow:SetShown(on)
+    if led.desc then
+      h.arrow:SetTexCoord(0, 0.5625, 0, 1)
+    else
+      h.arrow:SetTexCoord(0, 0.5625, 1, 0)
+    end
+  end
+  for i, r in ipairs(lv.rows) do
+    local e = rows[led.offset + i]
+    r.e = e
+    if e then
+      local total = eventTotal(e)
+      r.cells[1]:SetText(GW.DateLabel(e.t))
+      r.cells[2]:SetText(KIND_LABEL[e.kind] or "")
+      r.cells[3]:SetText(e.item or "")
+      r.cells[4]:SetText(GW.Number(e.qty))
+      r.cells[5]:SetText(total and GW.Money(math.floor(total / math.max(1, e.qty) + 0.5)) or "")
+      r.cells[6]:SetText(total and GW.Money(total) or "")
+      r.cells[7]:SetText(e.char or "")
+      r:Show()
+    else
+      r:Hide()
+    end
+  end
+  lv.none:SetShown(#rows == 0)
+  local earned, spent = 0, 0
+  for _, e in ipairs(rows) do
+    if e.kind == "sold" then
+      earned = earned + eventTotal(e)
+    elseif e.kind == "bought" then
+      spent = spent + e.money
+    end
+  end
+  lv.sum:SetText(
+    GW.PluralCount(#rows, "%s event", "%s events")
+      .. GW.SEP
+      .. string.format(L["Earned %s"], GW.Money(earned))
+      .. GW.SEP
+      .. string.format(L["Spent %s"], GW.Money(spent))
+  )
+end
+
+--- Reads the Ledger's rows again and draws them.
+---@param who GoldwrightLedgerWho|nil
+local function renderLedger(who)
+  local lv = view.ledger
+  for _, b in ipairs(lv.kindButtons) do
+    UI.SetSelected(b, led.kinds[b.kind] == true)
+  end
+  led.rows = ledgerRows(who)
+  drawLedger()
+end
+
+--- Builds the Ledger tab's frames on `parent`.
+---@param parent table
+local function buildLedger(parent)
+  local lv = CreateFrame("Frame", nil, parent)
+  lv:SetAllPoints()
+  view.ledger = lv
+
+  -- Which kinds of event are shown: each a toggle, all on at first.
+  lv.kindButtons = {}
+  local prev
+  for i, kind in ipairs(KINDS) do
+    local b = UI.ToggleButton(lv, KIND_LABEL[kind], 90, 22, function()
+      led.kinds[kind] = not led.kinds[kind] or nil
+      led.offset = 0
+      render()
+    end)
+    b.kind = kind
+    if i == 1 then
+      b:SetPoint("TOPLEFT", 16, -44 - 40)
+    else
+      b:SetPoint("LEFT", prev, "RIGHT", 4, 0)
+    end
+    lv.kindButtons[i] = b
+    prev = b
+  end
+  lv.filter = UI.NewEditBox(lv)
+  lv.filter:SetSize(180, 20)
+  lv.filter:SetPoint("TOPRIGHT", -16, -45 - 40)
+  lv.filter:SetAutoFocus(false)
+  lv.filter:SetMaxLetters(40)
+  lv.filter.placeholder = fs(lv.filter, "GameFontDisable", "LEFT")
+  lv.filter.placeholder:SetPoint("LEFT", 2, 0)
+  lv.filter.placeholder:SetText(L["Filter items"])
+  lv.filter:SetScript("OnTextChanged", function(self)
+    local text = self:GetText() or ""
+    self.placeholder:SetShown(text == "")
+    if text == led.filter then return end
+    led.filter = text
+    led.offset = 0
+    render()
+  end)
+  lv.filter:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  lv.filter:SetScript("OnEscapePressed", function(self)
+    self:SetText("")
+    self:ClearFocus()
+  end)
+
+  -- Column headers: a click sorts by the column, a second click turns the order around.
+  lv.heads = {}
+  for i, c in ipairs(LEDGER_COLS) do
+    local h = CreateFrame("Button", nil, lv)
+    h:SetPoint("TOPLEFT", c.x, -76 - 40)
+    h:SetSize(c.w, 16)
+    h.key = c.key
+    h.text = fs(h, "GameFontHighlightSmall", c.justify or "LEFT")
+    h.text:SetAllPoints()
+    h.text:SetText(c.label)
+    h.text:SetWordWrap(false)
+    h.arrow = h:CreateTexture(nil, "ARTWORK")
+    h.arrow:SetTexture(SORT_ARROW)
+    h.arrow:SetSize(9, 8)
+    if c.justify == "RIGHT" then
+      h.arrow:SetPoint("RIGHT", h, "LEFT", -2, 0)
+    else
+      h.arrow:SetPoint("LEFT", h.text, "LEFT", math.min(c.w - 10, h.text:GetStringWidth() + 3), 0)
+    end
+    h:SetScript("OnClick", function()
+      if led.sort == c.key then
+        led.desc = not led.desc
+      else
+        -- numbers and dates start highest first, words A to Z
+        led.sort, led.desc = c.key, not (c.key == "kind" or c.key == "item" or c.key == "char")
+      end
+      led.offset = 0
+      render()
+    end)
+    lv.heads[i] = h
+  end
+
+  local list = CreateFrame("Frame", nil, lv)
+  list:SetPoint("TOPLEFT", 8, -96 - 40)
+  list:SetSize(768, LEDGER_ROWS * LEDGER_ROW_H)
+  list:EnableMouseWheel(true)
+  list:SetScript("OnMouseWheel", function(_, delta)
+    led.offset = math.max(0, math.min(led.offset - delta * 3, math.max(0, #led.rows - LEDGER_ROWS)))
+    drawLedger()
+  end)
+  lv.list = list
+  lv.rows = {}
+  for i = 1, LEDGER_ROWS do
+    local r = CreateFrame("Button", nil, list)
+    r:SetSize(768, LEDGER_ROW_H)
+    r:SetPoint("TOPLEFT", 0, -(i - 1) * LEDGER_ROW_H)
+    r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    UI.Stripe(r, i)
+    r.cells = {}
+    for j, c in ipairs(LEDGER_COLS) do
+      local f = fs(r, "GameFontHighlightSmall", c.justify or "LEFT")
+      f:SetPoint("LEFT", c.x - 8, 0)
+      f:SetWidth(c.w)
+      f:SetWordWrap(false)
+      r.cells[j] = f
+    end
+    -- A click opens the item's Market window on Your trades, when Goldwright knows the item.
+    r:SetScript("OnClick", function(self)
+      local e = self.e
+      local key = e and itemKeyOf(e.item or "")
+      if not (key and GW.SellCharts) then return end
+      GW.SellCharts.OpenMarket(key, e.item, period == 7 and 7 or 30)
+      GW.SellCharts.MarketTab("trades")
+    end)
+    r:SetScript("OnEnter", function(self)
+      local e = self.e
+      if not e then return end
+      local key = itemKeyOf(e.item or "")
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      local id = key and tonumber(tostring(key):match("^%d+"))
+      if id and GameTooltip.SetItemByID then
+        GameTooltip:SetItemByID(id)
+      else
+        GameTooltip:SetText(e.item or "")
+      end
+      if key then GameTooltip:AddLine(L["Click: open in the Market window"], 0.5, 0.8, 1) end
+      GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    lv.rows[i] = r
+  end
+  if GW.Gamepad then GW.Gamepad.ScrollList(list, function() return lv.rows end, function() return led.offset end) end
+  lv.none = fs(lv, "GameFontDisable", "LEFT")
+  lv.none:SetPoint("TOPLEFT", 16, -100 - 40)
+  lv.none:SetText(L["No events match."])
+  lv.sum = fs(lv, "GameFontHighlightSmall", "LEFT")
+  lv.sum:SetPoint("BOTTOMLEFT", 16, 30)
+  lv.sum:SetWidth(720)
 end
 
 --- Fills the view from the record.
@@ -129,11 +467,21 @@ render = function()
   for _, b in ipairs(view.periodButtons) do
     UI.SetSelected(b, b.days == period)
   end
+  local ledger = salesTab() == "ledger"
+  UI.SetSelected(view.overviewButton, not ledger)
+  UI.SetSelected(view.ledgerButton, ledger)
+  if ledger then
+    view.note:SetText(
+      L["Click a column's name to sort by it, or a row to open the item's Market window. Export takes the events shown; Import always merges everything."]
+    )
+  end
   local record = GW.LedgerEvents(nil) -- the whole record: empty means no auction mail read yet
   view.empty:SetShown(#record == 0)
-  view.content:SetShown(#record > 0)
+  view.content:SetShown(#record > 0 and not ledger)
+  view.ledger:SetShown(#record > 0 and ledger)
   view.session:SetText(GW.Plural(GW.session.sold, "This session: %d sale", "This session: %d sales"))
   if #record == 0 then return end
+  if ledger then return renderLedger(who) end
 
   local t = GW.LedgerTotals(period, who)
   view.net:SetText(GW.Money(t.net))
@@ -185,6 +533,7 @@ render = function()
   for i = 1, RECENT_ROWS do
     local e = recent[#recent - i + 1]
     view.recent[i]:SetText(e and eventText(e, all) or "")
+    view.recentHit[i]:SetShown(e ~= nil)
   end
 
   -- Earlier months are kept as totals per house, not per character, so only that view shows them.
@@ -193,7 +542,7 @@ render = function()
   for i = 1, math.min(3, #months) do
     parts[#parts + 1] = string.format("%s %s", months[i].month, GW.Money(months[i].net))
   end
-  view.months:SetText(#parts > 0 and string.format(L["Earlier months, earned: %s"], table.concat(parts, " · ")) or "")
+  view.months:SetText(#parts > 0 and string.format(L["Earlier months, earned: %s"], table.concat(parts, GW.SEP)) or "")
 end
 
 --- The export / import window (built on first use), like the shopping lists'.
@@ -241,11 +590,20 @@ showIO = function(mode)
     if io.box.SetMaxLetters then io.box:SetMaxLetters(GW.LEDGER_IMPORT_LIMITS.chars + 1) end
     io.ok:SetText(L["Merge"])
   else
-    -- The period chosen in the window (7 / 30 / 90 days): merging often keeps the text short.
-    local text, count = GW.ExportLedger(period)
+    -- The period chosen in the window (7 / 30 / 90 days): merging often keeps the text short. On
+    -- the Ledger tab only the events it shows (#34).
+    local keep
+    if view and salesTab() == "ledger" then
+      local shown = {}
+      for _, e in ipairs(ledgerRows(GW.LedgerWho())) do
+        shown[e] = true
+      end
+      keep = function(e) return shown[e] == true end
+    end
+    local text, count = GW.ExportLedger(period, keep)
     io.hint:SetText(
       GW.PluralCount(count, "%s entry", "%s entries")
-        .. " · "
+        .. GW.SEP
         .. GW.Plural(period, "the last %d day", "the last %d days")
         .. ". "
         .. L["Copy this text (Ctrl+A, then Ctrl+C), then use Import on your other computer."]
@@ -310,6 +668,15 @@ local function build(parent)
     view.periodButtons[i] = b
     prev = b
   end
+  -- Overview / Ledger (#34), apart from the period buttons.
+  local function setTab(key)
+    GoldwrightDB.salesTab = key == "ledger" and "ledger" or nil
+    render()
+  end
+  view.overviewButton = UI.ToggleButton(view, L["Overview"], 100, 22, function() setTab("overview") end)
+  view.overviewButton:SetPoint("LEFT", prev, "RIGHT", 28, 0)
+  view.ledgerButton = UI.ToggleButton(view, L["Ledger"], 100, 22, function() setTab("ledger") end)
+  view.ledgerButton:SetPoint("LEFT", view.overviewButton, "RIGHT", 4, 0)
   view.session = fs(view, "GameFontHighlightSmall", "RIGHT")
   view.session:SetPoint("TOPRIGHT", -16, -15 - TOP)
   -- The merge result, on its own line above the footer (the top row is full).
@@ -374,12 +741,24 @@ local function build(parent)
 
   UI.Header(c, L["Latest"], 460, -250 - TOP)
   view.recent = {}
+  view.recentHit = {}
   for i = 1, RECENT_ROWS do
     local l = fs(c, "GameFontHighlightSmall", "LEFT")
     l:SetPoint("TOPLEFT", 460, -254 - TOP - i * 18)
     l:SetWidth(300)
     l:SetWordWrap(false)
     view.recent[i] = l
+    -- a click on an event opens the Ledger (#34)
+    local hit = CreateFrame("Button", nil, c)
+    hit:SetPoint("TOPLEFT", l, "TOPLEFT", -2, 2)
+    hit:SetSize(304, 16)
+    hit:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    hit:SetScript("OnClick", function()
+      GoldwrightDB.salesTab = "ledger"
+      render()
+    end)
+    UI.HoverTip(hit, L["Click: see every event in the Ledger"])
+    view.recentHit[i] = hit
   end
 
   view.months = fs(c, "GameFontHighlightSmall", "LEFT")
@@ -389,6 +768,7 @@ local function build(parent)
   view.note = fs(view, "GameFontDisableSmall", "LEFT")
   view.note:SetPoint("BOTTOMLEFT", 16, 12)
   view.note:SetWidth(720)
+  buildLedger(view)
 end
 
 --- Redraws when the record changes (new mail, a sale message).
@@ -425,7 +805,8 @@ function GW.OpenSales()
   if not window then
     -- The same strata as the Goldwright panel: it opens in front, and a click brings either one
     -- forward (UI.Window: top-level).
-    window = UI.Window("GoldwrightSalesFrame", 800, 560, { title = "Goldwright · " .. L["Sales"], movable = true })
+    window =
+      UI.Window("GoldwrightSalesFrame", 800, 560, { title = "Goldwright" .. GW.SEP .. L["Sales"], movable = true })
     window:SetPoint("CENTER")
     local inset = window.Inset or window
     if window.Inset then

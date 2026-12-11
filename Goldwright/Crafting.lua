@@ -55,10 +55,13 @@ local CURRENCY_NAMES = { [3402] = L["Merchant's Favor"] }
 ---@field missing number materials without price data
 ---@field avgQty number average items one craft makes
 ---@field side string the house the recipe is priced at (GW.CraftSide())
----@field outputUnit number|nil what one output item usually sells for at that house: its 7-day normal
---- price, else its 30-day, else today's market value when it has no history yet (#72)
----@field outputIsNormal boolean|nil outputUnit is the normal price (false: today's, no history)
+---@field outputUnit number|nil what one output item is valued at there: its 7-day normal price, else
+--- its 30-day, else today's market value when it has no history yet (#72); today's market value first
+--- with the setting craftOutput = "now" (#90)
+---@field outputBasis string|nil what outputUnit is: "normal", "now" (the setting) or "today" (no history)
+---@field outputIsNormal boolean|nil outputBasis is "normal"
 ---@field outputNow number|nil today's market value of one output item there
+---@field outputNormal number|nil its normal price there (7-day, else 30-day)
 ---@field outputSide string|nil that house (nil = no price data there)
 ---@field value number|nil outputUnit * avgQty (nil = no price data)
 ---@field cut number|nil the auction house cut on value at outputSide
@@ -201,6 +204,30 @@ function GW.CraftSide()
   return GW.House().side
 end
 
+--- Where the current market values at a house come from (goldwright-addon #93).
+---@class GoldwrightMarketSource
+---@field source string "pack" (the Goldwright Data snapshot) or "scan" (the player's newer full scan)
+---@field at number server time of that snapshot or scan (0 = unknown)
+---@field searches boolean the player's item searches newer than both are included too
+
+--- Where the market values at `side` come from, the way GW.ItemData picks them: the player's full
+--- scan of that house when it is newer than the data pack, else the pack; item searches newer than
+--- both win for their items. Normal prices (history) always come from the pack.
+---@param side string "A", "H" or "N"
+---@return GoldwrightMarketSource|nil source nil without a data pack
+function GW.MarketSource(side)
+  local pack = GW.Pack and GW.Pack()
+  if not pack then return nil end
+  local packAt = pack.snapshotAt or 0
+  local scan = GW.HouseScans and GW.HouseScans()[side]
+  local out = { source = "pack", at = packAt, searches = false }
+  if scan and scan.at > packAt then
+    out.source, out.at = "scan", scan.at
+  end
+  out.searches = GW.HasSearchesSince and GW.HasSearchesSince(side, out.at) or false
+  return out
+end
+
 --- Switches the house the Crafting panel prices at ("N" = Blackwater, anything else = own house).
 ---@param side string|nil
 function GW.SetCraftSide(side)
@@ -294,8 +321,13 @@ function GW.PriceRecipe(recipe, side)
   local data = d and d[side]
   local now = data and num(data.mv)
   local normal = data and (num(data.avg7) or num(data.avg30))
-  local unit = normal or now
-  p.outputNow, p.outputIsNormal = now, normal ~= nil
+  -- the setting (#90): today's listings first, or the normal price first; either way the other when
+  -- the first isn't known
+  local useNow = GW.Opt("craftOutput") == "now" and now ~= nil
+  local unit = useNow and now or normal or now
+  p.outputNow, p.outputNormal = now, normal
+  p.outputBasis = useNow and "now" or (normal and "normal" or "today")
+  p.outputIsNormal = p.outputBasis == "normal"
   p.soldPerDay = data and data.soldPerDay
   p.rateText = GW.SellRateText(data)
   if not unit then return p end

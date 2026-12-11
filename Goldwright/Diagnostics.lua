@@ -364,8 +364,8 @@ function GW.BaitNoteLines(max)
       plainMoney(n.recent),
       n.ladder,
       plainMoney(n.minReal),
-      n.still and string.format(" · %d left after %d min", n.still, n.stillAfter or 0) or "",
-      n.posted and (" · posted " .. plainMoney(n.posted)) or ""
+      n.still and string.format(GW.SEP .. "%d left after %d min", n.still, n.stillAfter or 0) or "",
+      n.posted and (GW.SEP .. "posted " .. plainMoney(n.posted)) or ""
     )
     out[#out + 1] = line:sub(1, 240)
   end

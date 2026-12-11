@@ -537,7 +537,7 @@ function GW.MailSummaryText()
   if p.bought > 0 then
     parts[#parts + 1] = GW.Plural(p.bought, "%d bought for %s", "%d bought for %s", GW.Money(p.spent))
   end
-  return string.format(L["Mailbox: %s"], table.concat(parts, " · "))
+  return string.format(L["Mailbox: %s"], table.concat(parts, GW.SEP))
 end
 
 --- Prints the mailbox summary (setting "mailSummary") and starts a new one.
@@ -555,15 +555,17 @@ end
 local EXPORT_HEADER = "GWSALES1"
 
 --- The record as text to copy to another computer: a header line, then one event per line
---- (kind^time^quantity^money^cut^house^character^item), for the last `days` (all kept when nil).
+--- (kind^time^quantity^money^cut^house^character^item), for the last `days` (all kept when nil),
+--- and only the events `keep` passes when given (the Ledger's filters, #34).
 ---@param days number|nil
+---@param keep (fun(e: GoldwrightLedgerEvent): boolean)|nil
 ---@return string text
 ---@return number count events in it
-function GW.ExportLedger(days)
+function GW.ExportLedger(days, keep)
   local lines = { EXPORT_HEADER }
   local from = days and GetServerTime() - days * 86400 or 0
   for _, e in ipairs(data().events) do
-    if e.t >= from then lines[#lines + 1] = lineOf(e) end
+    if e.t >= from and (not keep or keep(e)) then lines[#lines + 1] = lineOf(e) end
   end
   return table.concat(lines, "\n"), #lines - 1
 end

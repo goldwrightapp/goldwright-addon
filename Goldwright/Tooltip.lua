@@ -258,7 +258,7 @@ end
 local function title(m, what)
   local s = "|cffe0ac3aGoldwright|r"
   if m and m.anySuffix then s = s .. " |cff9a9aa2" .. L["(any suffix)"] .. "|r" end
-  if what then s = s .. "|cff9a9aa2 · " .. what .. "|r" end
+  if what then s = s .. "|cff9a9aa2" .. GW.SEP .. what .. "|r" end
   return s
 end
 
@@ -326,6 +326,56 @@ local function disenchantMaterialsLine(tt, de)
   addLine(tt, text, nil, true)
 end
 
+--- Where an item can be bought from a vendor, when the "Vendor sells for" setting is on (#96).
+---@param m GoldwrightTooltipModel
+---@return GoldwrightVendorStock|nil
+local function vendorStockOf(m)
+  if not (GW.Opt("ttVendorSells") and GW.VendorStock) then return nil end
+  return GW.VendorStock(m.id)
+end
+
+--- The "Vendor sells for" line: what a vendor the player can buy from asks for one, and whether
+--- they only have a few at a time.
+---@param tt table tooltip
+---@param m GoldwrightTooltipModel
+---@param vs GoldwrightVendorStock|nil
+---@param first boolean no Goldwright line above it: this one carries the Goldwright name
+---@return boolean added
+local function vendorSellsLine(tt, m, vs, first)
+  if not vs then return false end
+  local label = vs.limited and L["Vendor sells for (limited stock)"] or L["Vendor sells for"]
+  addPair(tt, first and title(m, label) or ("  " .. label), money(vs.price))
+  return true
+end
+
+-- Vendors named in the expanded view; the rest are counted.
+local MAX_VENDORS = 3
+
+--- The expanded view's vendor line: who sells it and where, vendors in the player's zone first.
+---@param tt table tooltip
+---@param vs GoldwrightVendorStock|nil
+local function vendorWhereLine(tt, vs)
+  if not (vs and #vs.vendors > 0) then return end
+  local here = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  local list = {}
+  for i, v in ipairs(vs.vendors) do
+    list[i] = { v = v, i = i, near = here ~= nil and v.map == here }
+  end
+  table.sort(list, function(a, b)
+    if a.near ~= b.near then return a.near end
+    return a.i < b.i
+  end)
+  local names = {}
+  for i = 1, math.min(MAX_VENDORS, #list) do
+    local v = list[i].v
+    local info = v.map ~= 0 and C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(v.map)
+    names[i] = info and info.name and string.format(L["%s (%s)"], v.name, info.name) or v.name
+  end
+  local text = table.concat(names, ", ")
+  if #list > MAX_VENDORS then text = string.format(L["%s and %d more"], text, #list - MAX_VENDORS) end
+  addLine(tt, "  " .. string.format(L["Sold by %s"], text), nil, true)
+end
+
 --- TT-4: the cheapest real listing against the average, when outside the signal band.
 ---@param here GoldwrightItemSide
 ---@param avg number|nil average price
@@ -364,7 +414,7 @@ local function sells(here)
       parts[#parts + 1] = string.format(fmt, t > 0 and "+" or "-", math.abs(t))
     end
   end
-  return #parts > 0 and table.concat(parts, " · ") or nil
+  return #parts > 0 and table.concat(parts, GW.SEP) or nil
 end
 
 --- Adds the Goldwright lines for an item that can go on the auction house (TT-2..TT-9). Money is
@@ -389,13 +439,16 @@ local function tradeableLines(tt, m, h, expanded, n)
   local here = data and data[h.side]
   local listed = here and here.mv
   local de = disenchantOf(m, h)
+  local vs = vendorStockOf(m)
 
   if not data then -- nothing known: keep the tooltip clean unless the player wants a "no data" line
     local footer = packFooter(h)
     local head = O("ttNoData") or (footer and not GW.Pack())
     if head then addLine(tt, title(m, O("ttNoData") and L["No auction data yet"] or nil)) end
-    -- gear can still be disenchanted (#85)
-    if disenchantValueLine(tt, m, de, not head) and expanded then disenchantMaterialsLine(tt, de) end
+    -- a vendor may still sell it (#96), and gear can still be disenchanted (#85)
+    local sold = vendorSellsLine(tt, m, vs, not head)
+    if disenchantValueLine(tt, m, de, not (head or sold)) and expanded then disenchantMaterialsLine(tt, de) end
+    if expanded then vendorWhereLine(tt, vs) end
     if head and footer then addLine(tt, footer, GW.SIGNAL_ORANGE, true) end
     return
   end
@@ -421,6 +474,8 @@ local function tradeableLines(tt, m, h, expanded, n)
   end
   -- what disenchanting one is worth, beside the auction price (#85); always for one item
   disenchantValueLine(tt, m, de, false) -- the title line is always above here
+  -- what a vendor asks for one, beside it (#96)
+  vendorSellsLine(tt, m, vs, false)
 
   -- TT-7 a vendor pays more than the auction house nets after its cut (whole copper)
   local vendor = m.info and m.info.vendor or 0
@@ -489,8 +544,9 @@ local function tradeableLines(tt, m, h, expanded, n)
     if listed and vendor > 0 and O("ttVendor") and here.min and here.min < vendor then
       addPair(tt, "  " .. L["Deal: buy here, sell to a vendor, each"], money(vendor - here.min), GW.SIGNAL_BLUE)
     end
-    -- what it disenchants into (#85)
+    -- what it disenchants into (#85), and who sells it where (#96)
     disenchantMaterialsLine(tt, de)
+    vendorWhereLine(tt, vs)
     -- your own sales of it (Ledger.lua): one line, a second only when some came back unsold
     local name = m.name or (m.info and m.info.name)
     local mine = O("ttSales") and GW.LedgerTooltipInfo and GW.LedgerTooltipInfo(name)
@@ -533,7 +589,7 @@ local function tradeableLines(tt, m, h, expanded, n)
       end
     end
     if #listedAt > 0 then
-      addLine(tt, "  " .. string.format(L["Listed: %s"], table.concat(listedAt, " · ")), nil, true)
+      addLine(tt, "  " .. string.format(L["Listed: %s"], table.concat(listedAt, GW.SEP)), nil, true)
     end
     -- where the prices come from, and how old they are
     if here and here.at and here.at > 0 then
@@ -598,9 +654,14 @@ local function addTooltipLines(tt, link, itemID, tipData, product)
     if vendorShown then
       addPair(tt, L["Goldwright: vendor pays"], string.format(L["%s each"], GW.Money(vendor)), GREY)
     end
+    -- what a vendor asks for it (#96)
+    local vs = vendorStockOf(m)
+    local sold = vendorSellsLine(tt, m, vs, not vendorShown)
     -- soulbound gear: vendor it or disenchant it (#85)
     local de = disenchantOf(m, h)
-    if disenchantValueLine(tt, m, de, not vendorShown) and GW.ExpandKeyDown() then disenchantMaterialsLine(tt, de) end
+    local expanded = GW.ExpandKeyDown()
+    if disenchantValueLine(tt, m, de, not (vendorShown or sold)) and expanded then disenchantMaterialsLine(tt, de) end
+    if expanded then vendorWhereLine(tt, vs) end
     return
   end
   tradeableLines(tt, m, h, GW.ExpandKeyDown(), stackSize(tt, itemID))

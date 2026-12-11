@@ -1,5 +1,7 @@
---- Settings page (SET) in the game's Options > AddOns > Goldwright, also opened by /gw config, the
---- launcher and the panel's Settings button. Built from plain UI templates (check buttons, buttons,
+--- Settings pages (SET) in the game's Options > AddOns > Goldwright, also opened by /gw config, the
+--- launcher and the panel's Settings button. The main page (money, look, launcher, data, Reset) has
+--- three pages under its + (goldwright-addon #104): Tooltip, Selling and Crafting. A client without
+--- sub-pages gets everything on the one page. Built from plain UI templates (check buttons, buttons,
 --- edit boxes), not the newer settings widgets. Every change applies at once (GW.SetOpt ->
 --- GW.ApplyOptions), without /reload.
 local _, GW = ...
@@ -8,8 +10,8 @@ local L = GW.L
 local frame = CreateFrame("Frame", "GoldwrightSettingsFrame")
 frame.name = "Goldwright"
 local category -- the Settings category (newer clients only)
-local controls = {} -- refresh functions, one per control: each sets the control from the saved options
-local built = false
+local controls = {} -- refresh functions, one per control of a built page: each sets it from the saved options
+local split = false -- true once the sub-pages are registered under Goldwright's +
 
 local UI = GW.UI
 local fs, setColor = UI.FontString, UI.SetColor
@@ -195,9 +197,8 @@ local function button(label, x, width, onClick)
   return b
 end
 
---- Sets every control from the saved options (once the page is built).
+--- Sets every control of the built pages from the saved options.
 local function refresh()
-  if not built then return end
   for _, fn in ipairs(controls) do
     fn()
   end
@@ -219,17 +220,17 @@ StaticPopupDialogs.GOLDWRIGHT_RESET = {
   hideOnEscape = true,
 }
 
---- Builds the page on first show: a scroll frame with every section, top to bottom.
-local function build()
-  built = true
+--- Makes a page's scroll frame on first show and points the widgets (content, Y) at it.
+---@param page table frame
+local function scaffold(page)
   -- Blizzard's Options window is see-through (about 70% in Forever). A dark layer behind the page
   -- keeps a little of that but makes the text readable over a busy world (decided 2026-11-10).
-  local shade = frame:CreateTexture(nil, "BACKGROUND")
+  local shade = page:CreateTexture(nil, "BACKGROUND")
   shade:SetAllPoints()
   shade:SetColorTexture(0.03, 0.03, 0.04, 0.6)
   local scroll
-  local ok = pcall(function() scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate") end)
-  if not ok or not scroll then scroll = CreateFrame("ScrollFrame", nil, frame, "ScrollFrameTemplate") end
+  local ok = pcall(function() scroll = CreateFrame("ScrollFrame", nil, page, "UIPanelScrollFrameTemplate") end)
+  if not ok or not scroll then scroll = CreateFrame("ScrollFrame", nil, page, "ScrollFrameTemplate") end
   UI.Skin("scrollbar", scroll.ScrollBar)
   scroll:SetPoint("TOPLEFT", 0, -8)
   scroll:SetPoint("BOTTOMRIGHT", -28, 8)
@@ -237,16 +238,25 @@ local function build()
   content:SetSize(620, 1200)
   scroll:SetScrollChild(content)
   Y = -4
+end
 
+--- A page's large title at the cursor, with an optional line after it.
+---@param text string
+---@param tagline? string
+local function pageTitle(text, tagline)
   local title = fs(content, "GameFontNormalLarge", "LEFT")
   title:SetPoint("TOPLEFT", 16, Y)
-  title:SetText("Goldwright")
-  local tag = fs(content, "GameFontHighlightSmall", "LEFT")
-  tag:SetPoint("LEFT", title, "RIGHT", 10, 0)
-  tag:SetText(L["Auction house prices for WoW Forever"])
+  title:SetText(text)
+  if tagline then
+    local tag = fs(content, "GameFontHighlightSmall", "LEFT")
+    tag:SetPoint("LEFT", title, "RIGHT", 10, 0)
+    tag:SetText(tagline)
+  end
   Y = Y - 24
+end
 
-  heading(L["Tooltip"])
+--- Tooltip page: what the tooltip shows, other auction houses and the signals.
+local function buildTooltip()
   check(
     L["Min price (cheapest real listing)"],
     "ttNow",
@@ -266,6 +276,11 @@ local function build()
   local stackNote = note(keyText(STACK_KEY, STACK_NOKEY), 20)
   table.insert(controls, function() stackNote:SetText(keyText(STACK_KEY, STACK_NOKEY)) end)
   check(L["Vendor comparison"], "ttVendor")
+  check(
+    L["Vendor sells for"],
+    "ttVendorSells",
+    L["What a vendor asks for the item, when Goldwright knows one you can buy from. The expanded view names the vendors and where they are."]
+  )
   check(
     L["Disenchant value"],
     "ttDisenchant",
@@ -287,7 +302,6 @@ local function build()
     "expandKey",
     { { "SHIFT", L["Shift"] }, { "CTRL", L["Ctrl"] }, { "ALT", L["Alt"] }, { "NONE", L["None"] } }
   )
-  choice(L["Money"], "money", { { "coins", L["Coin Icons"] }, { "letters", L["1g 23s 47c"] } })
 
   -- #24: one box per house with a fixed meaning; your own faction's box is ticked and locked.
   heading(L["Other auction houses"])
@@ -327,19 +341,16 @@ local function build()
   heading(L["Signals"])
   number(L["Tooltip signal outside"], "signalPct", 1, 90, L["% of average"], string.format(L["default %d"], 15))
   number(L["Better-house hint from"], "betterPct", 1, 500, L["% more, after cuts"], string.format(L["default %d"], 20))
+end
 
-  heading(L["Selling"])
+--- Selling page: undercut, warnings, duration, mailbox and bait detection.
+local function buildSelling()
   choice(L["Undercut by"], "undercut", { { "1c", L["1 Copper"] }, { "match", L["Match"] }, { "pct", L["Percent"] } })
   number(L["Percent under"], "undercutPct", 1, 50, L["%"], L["used with Percent"])
   number(L["Warn when below"], "belowPct", 1, 99, L["% of normal"], string.format(L["default %d"], 70))
   number(L["Note when above"], "abovePct", 101, 999, L["% of normal"], string.format(L["default %d"], 150))
   choice(L["Default duration"], "duration", { { 3, L["24 Hours"] }, { 2, L["8 Hours"] }, { 1, L["2 Hours"] } })
   check(L["Open Goldwright with the auction house"], "autoShow")
-  check(
-    L["Open the Crafting panel with your professions"],
-    "craftAutoShow",
-    L["When this is off, open it with /gw craft while a profession window is open."]
-  )
   check(L["Sound when an auction sells"], "saleSound")
   check(L["Sales button on the mailbox"], "mailButton")
   check(
@@ -350,6 +361,36 @@ local function build()
   note(
     L["Key bindings for Post, Cancel next undercut and opening Goldwright: Options › Keybindings › AddOns › Goldwright."],
     20
+  )
+
+  heading(L["Bait detection"])
+  check(
+    L["Skip thin cheap listings when pricing"],
+    "bait",
+    L["Sellers price against the first real listing; buyers see bait as a deal."]
+  )
+  number(L["Thin = at most"], "baitShare", 1, 20, L["% of units listed"], string.format(L["default %d"], 1))
+  number(L["...and more than"], "baitGap", 5, 90, L["% below the 5% depth price"], string.format(L["default %d"], 30))
+  note(L["Applies to live listings in game. Data pack prices use the server's fixed rule (1%, 30%)."], 20)
+end
+
+--- Crafting page: the Crafting panel and the Level up planner.
+local function buildCrafting()
+  check(
+    L["Open the Crafting panel with your professions"],
+    "craftAutoShow",
+    L["When this is off, open it with /gw craft while a profession window is open."]
+  )
+  choice(
+    L["Value what you craft at"],
+    "craftOutput",
+    { { "normal", L["Normal price"] }, { "now", L["Lowest now"] } },
+    function()
+      if GW.RefreshCraftPanel then GW.RefreshCraftPanel() end
+    end
+  )
+  note(
+    L["Output value and profit in the Crafting panel. Normal price: what it usually sells for. Lowest now: today's cheapest listing, which can be far from what buyers pay."]
   )
 
   -- The Level up planner (LevelPlan.lua, #66, #67): set once, used the next time you plan, so a
@@ -366,19 +407,33 @@ local function build()
   check(L["Be ready for bad luck"], "levelBadLuck")
   note(L["Counts are enough 49 times in 50. Off: the average, so you may run short about half the time."])
   note(L["Used the next time you click Re-plan or pick a target."], 20)
+end
 
-  heading(L["Bait detection"])
-  check(
-    L["Skip thin cheap listings when pricing"],
-    "bait",
-    L["Sellers price against the first real listing; buyers see bait as a deal."]
-  )
-  number(L["Thin = at most"], "baitShare", 1, 20, L["% of units listed"], string.format(L["default %d"], 1))
-  number(L["...and more than"], "baitGap", 5, 90, L["% below the 5% depth price"], string.format(L["default %d"], 30))
-  note(L["Applies to live listings in game. Data pack prices use the server's fixed rule (1%, 30%)."], 20)
+-- The pages under Goldwright's + (#104), in the list's order.
+local SUBPAGES = {
+  { id = "Tooltip", name = L["Tooltip"], build = buildTooltip },
+  { id = "Selling", name = L["Selling"], build = buildSelling },
+  { id = "Crafting", name = L["Crafting"], build = buildCrafting },
+}
+
+--- Main page: money and look, launcher, data and Reset. Without sub-pages it holds their sections too.
+local function buildMain()
+  pageTitle("Goldwright", L["Auction house prices for WoW Forever"])
+  if split then
+    note(
+      L["Tooltip, Selling and Crafting settings have their own pages: click the + next to Goldwright in this list."],
+      20
+    )
+  else
+    for _, p in ipairs(SUBPAGES) do
+      heading(p.name)
+      p.build()
+    end
+  end
 
   -- Goldwright's own look (Skin.lua): Blizzard flat or Goldwright dark.
   heading(L["Look"])
+  choice(L["Money"], "money", { { "coins", L["Coin Icons"] }, { "letters", L["1g 23s 47c"] } })
   choice(L["Window look"], "look", { { "blizzard", L["Blizzard"] }, { "dark", L["Goldwright dark"] } })
   -- #23: smaller windows for the Steam Deck and small screens; applies at once
   choice(
@@ -517,24 +572,59 @@ local function build()
   heading(L["Reset"])
   button(L["Reset All Settings"], 20, 160, function() StaticPopup_Show("GOLDWRIGHT_RESET") end)
   Y = Y - 40
-
-  content:SetHeight(-Y + 20)
 end
 
-frame:SetScript("OnShow", function()
-  if not built then build() end
-  refresh()
-end)
+--- Builds a page on its first show, then sets its controls from the saved options.
+---@param page table frame
+---@param builder function
+local function hookPage(page, builder)
+  page:SetScript("OnShow", function(self)
+    if not self.built then
+      self.built = true
+      scaffold(self)
+      builder()
+      content:SetHeight(-Y + 20)
+    end
+    refresh()
+  end)
+end
+
+hookPage(frame, buildMain)
+for _, p in ipairs(SUBPAGES) do
+  p.frame = CreateFrame("Frame", "GoldwrightSettings" .. p.id)
+  p.frame.name = p.name
+  p.frame.parent = frame.name -- the old Interface Options list
+  hookPage(p.frame, function()
+    pageTitle(p.name)
+    p.build()
+  end)
+end
+
 GW.OnOptionsChanged(function()
-  if frame:IsShown() then refresh() end
+  local shown = frame:IsShown()
+  for _, p in ipairs(SUBPAGES) do
+    shown = shown or p.frame:IsShown()
+  end
+  if shown then refresh() end
 end)
 
 GW.OnLogin(function()
   if Settings and Settings.RegisterCanvasLayoutCategory then
     category = Settings.RegisterCanvasLayoutCategory(frame, "Goldwright")
+    if Settings.RegisterCanvasLayoutSubcategory then
+      split = true
+      for _, p in ipairs(SUBPAGES) do
+        local ok = pcall(Settings.RegisterCanvasLayoutSubcategory, category, p.frame, p.name)
+        split = split and ok
+      end
+    end
     Settings.RegisterAddOnCategory(category)
   elseif InterfaceOptions_AddCategory then
     InterfaceOptions_AddCategory(frame)
+    for _, p in ipairs(SUBPAGES) do
+      InterfaceOptions_AddCategory(p.frame)
+    end
+    split = true
   end
 end)
 
