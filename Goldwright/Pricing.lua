@@ -6,7 +6,7 @@ local _, GW = ...
 ---@class GoldwrightRules
 ---@field depthShare number market value = price reached after this share of all listed units
 ---@field minDepthUnits number at least this many units deep; fewer listed = the cheapest price
----@field baitGap number listings this far (share) below market value can be bait
+---@field baitGap number listings this far (share) below market value, and the recent price when known, can be bait
 ---@field baitMaxShare number bait holds at most this share of all units...
 ---@field baitMinUnits number ...or at most this many units, whichever is more
 ---@field bait boolean|nil false turns bait detection off (set from the settings)
@@ -67,47 +67,17 @@ local function cliff(l, units, recent)
   return cut, skipped
 end
 
---- Computes market value, the cheapest real price and bait listings: the market value is the
---- price reached after `depthShare` of all units (at least `minDepthUnits`); a few cheap units
---- far below it count as bait and are skipped for the cheapest real price. With the item's recent
---- price, a cliff of cheap listings under it is skipped first (see cliff above).
----@param listings GoldwrightListing[] listings in any order (no price or no quantity = ignored)
----@param recent number|nil the recent price: the lower of the 7-day average and yesterday's typical price
----@return GoldwrightMarketStats|nil stats nil when nothing is listed
-function GW.MarketStats(listings, recent)
+--- Market value, cheapest real price and thin (bait) listings from the depth of the market. A cheap
+--- listing around the recent price isn't bait, however dear the rest are (goldwright-addon #113).
+---@param l GoldwrightListing[] valid listings, cheapest first (at least one)
+---@param recent number|nil the recent price
+---@return GoldwrightMarketStats stats
+local function depthStats(l, recent)
   local R = GW.RULES
-  local l = {}
-  for _, x in ipairs(listings) do
-    if x.price and x.price > 0 and x.qty and x.qty > 0 then l[#l + 1] = x end
-  end
-  table.sort(l, function(a, b) return a.price < b.price end)
   local units = 0
   for _, x in ipairs(l) do
     units = units + x.qty
   end
-  if units == 0 then return nil end
-
-  if R.bait ~= false and recent and recent > 0 then
-    local cut, skipped = cliff(l, units, recent)
-    if cut > 0 then
-      local rest = {}
-      for i = cut + 1, #l do
-        rest[#rest + 1] = l[i]
-      end
-      local s = GW.MarketStats(rest)
-      return {
-        mv = s.mv,
-        minReal = s.minReal,
-        units = units,
-        baitUnits = skipped + s.baitUnits,
-        baitPrice = l[1].price,
-        firstRealIndex = cut + s.firstRealIndex,
-        cliffUnits = skipped,
-        sorted = l,
-      }
-    end
-  end
-
   -- Too few units for a depth rule: the cheapest listing is the market value, nothing is bait.
   if units < R.minDepthUnits then
     return {
@@ -131,13 +101,21 @@ function GW.MarketStats(listings, recent)
     end
   end
 
-  -- Listings more than baitGap under the market value are bait when they hold only a few units.
-  local i, thin = 1, 0
-  while i <= #l and l[i].price < mv * (1 - R.baitGap) do
-    thin = thin + l[i].qty
-    i = i + 1
+  -- Listings more than baitGap under the market value are bait when they hold only a few units; those
+  -- of them around the recent price are real. The recent price only ever takes a bait mark away, it
+  -- never adds one.
+  local low = mv * (1 - R.baitGap)
+  local lowRecent = recent and recent > 0 and recent * (1 - R.baitGap) or math.huge
+  local i, cheap, thin = 1, 0, 0
+  for _, x in ipairs(l) do
+    if x.price >= low then break end
+    cheap = cheap + x.qty
+    if x.price < lowRecent then
+      thin = thin + x.qty
+      i = i + 1
+    end
   end
-  local isBait = R.bait ~= false and i > 1 and thin <= math.max(R.baitMinUnits, units * R.baitMaxShare)
+  local isBait = R.bait ~= false and i > 1 and cheap <= math.max(R.baitMinUnits, units * R.baitMaxShare)
   return {
     mv = mv,
     minReal = isBait and l[i].price or l[1].price,
@@ -147,4 +125,48 @@ function GW.MarketStats(listings, recent)
     firstRealIndex = isBait and i or 1,
     sorted = l,
   }
+end
+
+--- Computes market value, the cheapest real price and bait listings: the market value is the
+--- price reached after `depthShare` of all units (at least `minDepthUnits`); a few cheap units
+--- far below it and the recent price count as bait and are skipped for the cheapest real price. With
+--- the item's recent price, a cliff of cheap listings under it is skipped first (see cliff above).
+---@param listings GoldwrightListing[] listings in any order (no price or no quantity = ignored)
+---@param recent number|nil the recent price: the lower of the 7-day average and yesterday's typical price
+---@return GoldwrightMarketStats|nil stats nil when nothing is listed
+function GW.MarketStats(listings, recent)
+  local R = GW.RULES
+  local l = {}
+  for _, x in ipairs(listings) do
+    if x.price and x.price > 0 and x.qty and x.qty > 0 then l[#l + 1] = x end
+  end
+  table.sort(l, function(a, b) return a.price < b.price end)
+  local units = 0
+  for _, x in ipairs(l) do
+    units = units + x.qty
+  end
+  if units == 0 then return nil end
+
+  if R.bait ~= false and recent and recent > 0 then
+    local cut, skipped = cliff(l, units, recent)
+    if cut > 0 then
+      local rest = {}
+      for i = cut + 1, #l do
+        rest[#rest + 1] = l[i]
+      end
+      local s = depthStats(rest, recent)
+      return {
+        mv = s.mv,
+        minReal = s.minReal,
+        units = units,
+        baitUnits = skipped + s.baitUnits,
+        baitPrice = l[1].price,
+        firstRealIndex = cut + s.firstRealIndex,
+        cliffUnits = skipped,
+        sorted = l,
+      }
+    end
+  end
+
+  return depthStats(l, recent)
 end

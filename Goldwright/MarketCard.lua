@@ -205,8 +205,12 @@ local function readResults(itemKeyFromEvent, eventName)
     tostring(ni)
   )
   if eventName and not eventName:find("^timeout") then m.answered = true end
-  if #list == 0 and m.searching then return end
+  if #list == 0 and m.searching then
+    if m.answered then GW.SlowEnd(m.slow) end -- it answered: none listed, not a slow answer
+    return
+  end
   m.searching = false
+  GW.SlowEnd(m.slow, #list == 0 and "no answer" or nil)
   local recent = GW.RecentPrice(item.packKey, MC.Side())
   m.stats = GW.MarketStats(list, recent)
   GW.SellCharts.Listings(item.packKey, m.stats) -- the Market window's Supply tab
@@ -235,27 +239,39 @@ local search
 search = function()
   local item = m.item
   m.key = item.itemKey or C_AuctionHouse.MakeItemKey(item.itemID)
-  GW.Log(
-    "item key for %s: id %s, level %s, suffix %s",
-    item.name,
-    tostring(m.key.itemID),
-    tostring(m.key.itemLevel),
-    tostring(m.key.itemSuffix)
-  )
+  local retry = m.retry -- a blocked search trying again: the same wait, not logged each time
+  m.retry = nil
+  if not retry then
+    GW.SlowEnd(m.slow, "gave up")
+    m.slow = GW.SlowStart("prices for " .. tostring(item.name))
+    GW.Log(
+      "item key for %s: id %s, level %s, suffix %s",
+      item.name,
+      tostring(m.key.itemID),
+      tostring(m.key.itemLevel),
+      tostring(m.key.itemSuffix)
+    )
+  end
   m.stats, m.searching, m.answered = nil, true, false
   m.token = m.token + 1
   local token = m.token
   MC.Render()
   tell("started")
-  if not GW.CanSearch() then
+  local blocked = GW.SearchBlocked()
+  if blocked then
     -- throttled: wait for a slot instead of firing anyway (§3.5)
     f.listStatus:SetText(GW.WaitText())
-    GW.Log("search waiting: %s", tostring(GW.SearchBlocked()))
+    if not retry then GW.Log("search waiting: %s", blocked) end
+    m.slow.reason = blocked
     C_Timer.After(GW.SEARCH_RETRY, function()
-      if m.token == token and m.item == item and card:IsVisible() then search() end
+      if m.token ~= token or m.item ~= item then return end
+      if not card:IsVisible() then return GW.SlowEnd(m.slow, "gave up") end
+      m.retry = true
+      search()
     end)
     return
   end
+  m.slow.sentAt = GetTime()
   f.listStatus:SetText(L["searching…"])
   -- The normal search answers within a second on Forever; the sell search never answered in game
   -- (log 2026-11-10: every sell search timed out, the general one then answered at once), so the
@@ -269,6 +285,8 @@ search = function()
   C_Timer.After(8, function()
     if m.token ~= token or not m.searching then return end
     m.searching = false
+    -- while the card is hidden its answers aren't read, so there's nothing to time
+    if not card:IsVisible() then GW.SlowDrop(m.slow) end
     readResults(nil, "timeout-8s")
     if not m.stats then
       -- The auction house did answer, with nothing: none listed here (e.g. at Blackwater).
@@ -288,6 +306,8 @@ end
 ---@param item GoldwrightMarketItem
 ---@param info string|nil the line under the name (the tab's: "You have 2 · …")
 function MC.Show(item, info)
+  GW.SlowEnd(m.slow, "gave up")
+  m.retry = nil
   m.item, m.stats, m.source, m.searching = item, nil, nil, false
   m.token = m.token + 1 -- a search still on its way for another item is dropped
   f.iconButton.tex:SetTexture(item.icon or 134400)
@@ -308,6 +328,8 @@ end
 --- Shows nothing: the card's message in its place.
 ---@param message string
 function MC.Clear(message)
+  GW.SlowEnd(m.slow, "gave up")
+  m.retry = nil
   m.item, m.stats, m.source, m.searching = nil, nil, nil, false
   m.token = m.token + 1
   f.col2:Hide()
@@ -317,6 +339,7 @@ end
 
 --- Stops waiting for a search (its timers do nothing more): posting started.
 function MC.StopSearch()
+  GW.SlowEnd(m.slow, "posted without them")
   m.token = m.token + 1
   m.searching = false
 end

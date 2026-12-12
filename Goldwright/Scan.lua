@@ -21,6 +21,15 @@ local L = GW.L
 -- more done per frame and a slow one less, but no frame is held up much longer than BUDGET_MS. Game
 -- engines, browsers and TradeSkillMaster spread heavy work the same way.
 local BUDGET_MS = 8 -- half a frame at 60 fps
+-- A listing's link (the only thing that names its random suffix) is there only while the game holds the
+-- item's details, and it holds a limited number of items at a time: reading 300,000 listings loads
+-- thousands, each new one pushing out an old one, so an item's first listings miss their link again
+-- every time it comes up (#111: 44% of suffix gear, some listings of every single item). Those listings
+-- are read afterwards item by item: the game is asked for MAX_LOADING items at once, and an item's
+-- listings are all read the moment it has loaded.
+local MAX_LOADING = 100
+local LINK_TRIES, LINK_RETRY = 3, 0.4 -- an item whose links don't come with its details is asked for again
+local LINK_IDLE, LINK_MAX = 5, 45 -- seconds without any new link, and in all, before giving up
 local ROWS_PER_CHECK = 50 -- listings read between looks at the clock
 local ITEMS_PER_CHECK = 10 -- items priced between looks (an item with many prices takes longer)
 -- No data after this many seconds: the server ignored the request. Answers take longer the bigger the
@@ -56,11 +65,11 @@ local GREY = UI.GREY
 
 --- The scan in progress. Fields appear as the scan moves through its phases.
 ---@class ScanRun
+---@field counted boolean? its request started the 15 minutes (#114)
 ---@field phase "waiting"|"reading"|"pricing" waiting for the server, reading rows, or pricing items
 ---@field started number GetTime() when the scan was requested
 ---@field requestedAt number server time of the request
 ---@field side string house the scan is for: "A", "H" or "N"
----@field early boolean requested before the 15-minute cooldown had passed
 ---@field by string? the add-on that asked, when it wasn't Goldwright (#51): Goldwright reads its listings
 ---@field unknownStart boolean? no request seen for this answer (a /reload in between): its wait is unknown
 ---@field dataAfter number? seconds from the request until the server sent data
@@ -78,6 +87,16 @@ local GREY = UI.GREY
 ---@field gear table<number, boolean>? itemID -> can carry a random suffix
 ---@field suffixed table<number, boolean>? items with at least one listing read by suffix
 ---@field noLink table<number, boolean>? items with a listing whose link couldn't be read
+---@field late table<number, table[]>? itemID -> its gear listings without a link { row, unit, count } (#111)
+---@field lateRows number? how many those are
+---@field lateAt number? GetTime() when the rest had been read
+---@field linkAt number? GetTime() of the last link that came
+---@field queue number[]? items to ask the game for; qi = the next one
+---@field qi number?
+---@field loading table<number, boolean>? items asked for and not read yet; loadingCount = how many
+---@field loadingCount number?
+---@field retrying number? items waiting LINK_RETRY before they are asked for again
+---@field tries table<number, number>? how often an item was read with links still missing
 ---@field matched table<number, boolean>? items with a scanned suffix key the data pack also has
 ---@field suffixRows number? listings read by suffix
 ---@field suffixes table<number, boolean>? items whose every suffix the scan could tell apart (#9)
@@ -145,12 +164,38 @@ function GW.LastScanDataAt()
   return math.max(a, b)
 end
 
+--- When the next full scan is expected to be allowed: 15 minutes after the last one's listings came, or
+--- after it was requested when none came. The server counts a scan from its request, also when the
+--- auction house is closed before the listings come (seen 2026-12-12, #114).
+---@return number serverTime 0 when no scan is known
+function GW.NextScanAt()
+  local last = math.max(GW.LastScanDataAt(), GoldwrightScans and GoldwrightScans.lastRequestAt or 0)
+  return last > 0 and last + GW.SCAN_COOLDOWN or 0
+end
+
 --- Seconds until the next full scan is expected to be allowed.
 ---@return number seconds 0 when a scan can be requested now
-function GW.ScanCooldownLeft()
-  local last = GW.LastScanDataAt()
-  if last == 0 then return 0 end
-  return math.max(0, last + GW.SCAN_COOLDOWN - GetServerTime())
+function GW.ScanCooldownLeft() return math.max(0, GW.NextScanAt() - GetServerTime()) end
+
+--- Starts the 15 minutes for a full scan that was just requested, by any add-on (#114). Not while they
+--- are already running: the server ignores that request, and it doesn't start them over.
+---@param by string the add-on that asked
+---@return boolean counted
+local function countRequest(by)
+  if GW.ScanCooldownLeft() > 0 then return false end
+  local d = db()
+  d.lastRequestAt, d.lastRequestBy = GetServerTime(), by
+  return true
+end
+
+--- The last full scan when it was counted but its listings never came, while its 15 minutes run.
+---@return number|nil requestedAt server time
+---@return string|nil by the add-on that asked
+local function unfinishedScan()
+  local d = GoldwrightScans
+  local at = d and d.lastRequestAt
+  if not at or at <= GW.LastScanDataAt() or GW.ScanCooldownLeft() == 0 then return nil end
+  return at, d.lastRequestBy or "?"
 end
 
 --- Formats seconds as "m:ss".
@@ -239,6 +284,7 @@ local function finish(outcome, detail)
     if render then render() end
     return
   end
+  if not r.by then GW.ScanEnded(outcome) end
   GW.lastScan = {
     outcome = outcome,
     by = r.by,
@@ -345,6 +391,132 @@ end
 
 local suffixKey = GW.SuffixKey -- "id:bonus" from a listing's link (Core.lua, #9)
 
+--- Adds one gear listing to its suffix's totals. Links without a bonus id add nothing.
+---@param r ScanRun
+---@param link string
+---@param itemID number
+---@param unit number copper per item
+---@param count number
+local function addSuffixListing(r, link, itemID, unit, count)
+  local k = suffixKey(link, itemID)
+  if not k then return end
+  local agg = r.agg
+  local sm = agg[k]
+  if not sm then
+    sm = {}
+    agg[k] = sm
+    -- The data pack keys this suffix the same way: proof the link's bonus ids are the ones
+    -- the pack and tooltips use, not some other form.
+    if packItems and packItems[k] then r.matched[itemID] = true end
+  end
+  sm[unit] = (sm[unit] or 0) + count
+  r.suffixed[itemID] = true
+  r.suffixRows = r.suffixRows + 1
+end
+
+--- Every listing is read: works out which items had all their suffixes told apart, and starts the
+--- pricing phase.
+---@param r ScanRun
+local function startPricing(r)
+  -- Items whose every listing had a readable link, with at least one suffix keyed like the data
+  -- pack: the scan saw each of their suffixes, so a suffix it didn't see isn't listed (Core.lua
+  -- GW.ItemData). Anything less and the item works as before #9.
+  r.suffixes = {}
+  local families = 0
+  for id in pairs(r.suffixed) do
+    if not r.noLink[id] and r.matched[id] then
+      r.suffixes[id] = true
+      families = families + 1
+    end
+  end
+  GW.Log("scan: %d suffix listings in %d items, %d never told apart", r.suffixRows, families, r.lateRows)
+  r.phase = "pricing"
+  r.keys, r.ki, r.out = {}, 1, {}
+  for id in pairs(r.agg) do
+    r.keys[#r.keys + 1] = id
+  end
+  if render then render() end
+  C_Timer.After(0, priceStep)
+end
+
+--- Prices the scan although some links never came: the items in `late` work as before #9, since their
+--- suffixes can't all be told apart.
+---@param r ScanRun
+local function giveUpOnLinks(r)
+  for id in pairs(r.late) do
+    r.noLink[id] = true
+  end
+  startPricing(r)
+end
+
+--- Reads an item's listings again while the game holds its details. Those still without a link wait for
+--- another try, LINK_TRIES times.
+---@param r ScanRun
+---@param id number
+local function readLate(r, id)
+  r.loadingCount = r.loadingCount - 1
+  local left = {}
+  for _, x in ipairs(r.late[id]) do
+    local link = getLink(x[1])
+    if link then
+      addSuffixListing(r, link, id, x[2], x[3])
+      r.lateRows = r.lateRows - 1
+      r.linkAt = GetTime()
+    else
+      left[#left + 1] = x
+    end
+  end
+  r.late[id] = #left > 0 and left or nil
+  if #left == 0 then return end
+  r.tries[id] = (r.tries[id] or 0) + 1
+  if r.tries[id] < LINK_TRIES then
+    r.retrying = r.retrying + 1
+    C_Timer.After(LINK_RETRY, function()
+      r.retrying = r.retrying - 1
+      r.queue[#r.queue + 1] = id
+    end)
+  end
+end
+
+--- ITEM_DATA_LOAD_RESULT: the item's details came. Its listings are read at once, before the next items
+--- can push it out again.
+---@param itemID number
+local function onItemLoaded(itemID)
+  local r = run
+  if r and r.phase == "reading" and r.loading[itemID] then
+    r.loading[itemID] = nil
+    readLate(r, itemID)
+  end
+end
+
+--- Reads the listings whose link was missing, item by item (#111): keeps MAX_LOADING items asked for
+--- until every link is there or no more come.
+local lateStep
+lateStep = guarded(function()
+  local r = run
+  if not (r and r.phase == "reading") then return end
+  local started = debugprofilestop()
+  while r.qi <= #r.queue and r.loadingCount < MAX_LOADING do
+    local id = r.queue[r.qi]
+    r.qi = r.qi + 1
+    r.loading[id] = true
+    r.loadingCount = r.loadingCount + 1
+    if C_Item and C_Item.RequestLoadItemDataByID then
+      C_Item.RequestLoadItemDataByID(id) -- an item the game still holds may answer right here
+    else
+      onItemLoaded(id)
+    end
+    if sliceUsed(started) then break end
+  end
+  local now = GetTime()
+  local nothingLeft = r.qi > #r.queue and r.loadingCount == 0 and r.retrying == 0
+  if nothingLeft or now - r.linkAt > LINK_IDLE or now - r.lateAt > LINK_MAX then
+    GW.Log("scan: missing links read in %.1f s", now - r.lateAt)
+    return giveUpOnLinks(r)
+  end
+  C_Timer.After(0.01, lateStep)
+end)
+
 --- Reading phase: adds up quantity per item and unit price for BUDGET_MS a frame, then starts the
 --- pricing phase. Gear listings are also added up per suffix ("id:bonus"), read from each
 --- listing's link: the item id alone can't tell "of the Bear" from "of the Eagle" (#9).
@@ -368,21 +540,18 @@ readStep = guarded(function()
       m[unit] = (m[unit] or 0) + count
       if getLink and mayHaveSuffix(r, itemID) then
         local link = getLink(i)
-        local k = suffixKey(link, itemID)
-        if k then
-          local sm = agg[k]
-          if not sm then
-            sm = {}
-            agg[k] = sm
-            -- The data pack keys this suffix the same way: proof the link's bonus ids are the ones
-            -- the pack and tooltips use, not some other form.
-            if packItems and packItems[k] then r.matched[itemID] = true end
+        if link then
+          addSuffixListing(r, link, itemID, unit, count)
+        else
+          -- the game doesn't hold this item's details now (#111)
+          local late = r.late[itemID]
+          if not late then
+            late = {}
+            r.late[itemID] = late
+            r.queue[#r.queue + 1] = itemID
           end
-          sm[unit] = (sm[unit] or 0) + count
-          r.suffixed[itemID] = true
-          r.suffixRows = r.suffixRows + 1
-        elseif not link then
-          r.noLink[itemID] = true -- this item's suffixes can't all be told apart
+          late[#late + 1] = { i, unit, count }
+          r.lateRows = r.lateRows + 1
         end
       end
     else
@@ -397,25 +566,10 @@ readStep = guarded(function()
     C_Timer.After(0, readStep)
     return
   end
-  -- Items whose every listing had a readable link, with at least one suffix keyed like the data
-  -- pack: the scan saw each of their suffixes, so a suffix it didn't see isn't listed (Core.lua
-  -- GW.ItemData). Anything less and the item works as before #9.
-  r.suffixes = {}
-  local families = 0
-  for id in pairs(r.suffixed) do
-    if not r.noLink[id] and r.matched[id] then
-      r.suffixes[id] = true
-      families = families + 1
-    end
-  end
-  GW.Log("scan: %d suffix listings in %d items", r.suffixRows, families)
-  r.phase = "pricing"
-  r.keys, r.ki, r.out = {}, 1, {}
-  for id in pairs(agg) do
-    r.keys[#r.keys + 1] = id
-  end
-  if render then render() end
-  C_Timer.After(0, priceStep)
+  if r.lateRows == 0 then return startPricing(r) end
+  r.lateAt, r.linkAt = GetTime(), GetTime()
+  GW.Log("scan: %d gear listings of %d items without a link yet", r.lateRows, #r.queue)
+  C_Timer.After(0, lateStep)
 end)
 
 --- A scan Goldwright follows without having asked for it (#51).
@@ -428,7 +582,6 @@ local function followRun(started, by)
     started = started,
     requestedAt = GetServerTime() - math.floor(GetTime() - started + 0.5),
     side = GW.AuctionSide(),
-    early = false,
     by = by,
   }
 end
@@ -438,6 +591,10 @@ local function onData()
   local r = run
   if r and r.phase ~= "waiting" then return end -- already reading this answer
   local total = C_AuctionHouse.GetNumReplicateItems() or 0
+  -- for the bug report (#108), also when Goldwright had stopped waiting
+  if r and not r.by or not r and awaiting and lastRequest and lastRequest.by == "Goldwright" then
+    GW.ScanAnswered(total)
+  end
   if not r then
     -- Nobody here was waiting: another add-on's scan, or Goldwright's after it stopped waiting (#51).
     -- The server counts it either way, and its listings are as good as ours. The event repeats for a
@@ -477,6 +634,9 @@ local function onData()
   r.last = r.index + total - 1
   r.agg, r.itemCount, r.skipped = {}, 0, 0
   r.gear, r.suffixed, r.noLink, r.matched, r.suffixRows = {}, {}, {}, {}, 0
+  r.late, r.lateRows, r.lateAt = {}, 0, nil
+  r.queue, r.qi, r.loading, r.loadingCount = {}, 1, {}, 0
+  r.tries, r.retrying = {}, 0
   getLink = C_AuctionHouse.GetReplicateItemLink
   packItems = GW.pack and GW.pack.items
   r.phase = "reading"
@@ -485,7 +645,9 @@ local function onData()
 end
 
 --- Requests a full scan (SCAN-1). Prints why when it can't start.
----@param anyway boolean request even though the cooldown hasn't passed (the server may ignore it)
+--- Not before the 15 minutes are up: the server ignores such a request, and the player would wait
+--- TIMEOUT for nothing (#112). Only "/gw scan anyway" does, for testing.
+---@param anyway boolean|nil request even though the 15 minutes aren't up
 function GW.StartScan(anyway)
   if run then return GW.Print(L["A full scan is already running."]) end
   if not (GW.AuctionHouseOpen and GW.AuctionHouseOpen()) then return GW.Print(L["Open the auction house first."]) end
@@ -497,11 +659,11 @@ function GW.StartScan(anyway)
     return GW.Print(L["The next full scan is available in %s (15 minutes after your last one)."], GW.ClockText(left))
   end
   ---@type ScanRun
-  local r =
-    { phase = "waiting", started = GetTime(), requestedAt = GetServerTime(), side = GW.AuctionSide(), early = left > 0 }
+  local r = { phase = "waiting", started = GetTime(), requestedAt = GetServerTime(), side = GW.AuctionSide() }
   run = r
   GW.lastScan = nil
-  C_AuctionHouse.ReplicateItems()
+  r.counted = countRequest("Goldwright") -- before the request: its watcher (OnFullScanRequest) counts any other
+  GW.TraceScan(GW.HOUSE_NAMES[r.side], function() C_AuctionHouse.ReplicateItems() end)
   lastRequest = { by = "Goldwright", t = GetTime() }
   awaiting = true
   GW.Log("scan requested (side %s, cooldown left %d s)", r.side, left)
@@ -516,10 +678,12 @@ end
 ---@param who string the caller, as GW.CallerOf names it
 function GW.OnFullScanRequest(who)
   if who == "Goldwright" then return end -- StartScan follows its own
+  local counted = countRequest(who)
   lastRequest = { by = who, t = GetTime() }
   awaiting = true
   if run or not atAuctionHouse() then return end
   local r = followRun(GetTime(), who)
+  r.counted = counted
   run = r
   GW.Log("scan requested by %s", who)
   if render then render() end
@@ -528,18 +692,21 @@ function GW.OnFullScanRequest(who)
   end)
 end
 
---- AUCTION_HOUSE_SHOW_ERROR: ends Goldwright's waiting scan when the error is the server rejecting
---- it (#75): "Internal auction error" within REJECT_WINDOW of the request, and the request is still
---- the last one anyone sent. Its listings are still read if they come after all (#51).
+--- AUCTION_HOUSE_SHOW_ERROR: ends the waiting scan when the error is the server rejecting it (#75):
+--- "Internal auction error" within REJECT_WINDOW of the request, and the request is still the last one
+--- anyone sent. A rejected scan doesn't count toward the 15 minutes; its listings are still read if they
+--- come after all (#51). The same error can follow closing the auction house during a scan. That scan
+--- does count (#114), and by then none is waiting here any more.
 ---@param code any the error code
 local function onAuctionError(code)
   local r = run
-  if not (r and r.phase == "waiting" and not r.by) then return end
+  if not (r and r.phase == "waiting") then return end
   if GetTime() - r.started > REJECT_WINDOW then return end
   if not (GW.AuctionErrorName and GW.AuctionErrorName(code) == "DatabaseError") then return end
   local trail = GW.RequestTrail and GW.RequestTrail() or {}
   local newest = trail[#trail]
-  if not (newest and newest.fn == "ReplicateItems" and newest.by == "Goldwright") then return end
+  if not (newest and newest.fn == "ReplicateItems" and newest.by == (r.by or "Goldwright")) then return end
+  if r.counted then db().lastRequestAt = nil end
   finish("rejected")
 end
 
@@ -548,8 +715,12 @@ pcall(events.RegisterEvent, events, "REPLICATE_ITEM_LIST_UPDATE")
 pcall(events.RegisterEvent, events, "AUCTION_HOUSE_SHOW_ERROR")
 events:RegisterEvent("AUCTION_HOUSE_CLOSED")
 pcall(events.RegisterEvent, events, "AUCTION_HOUSE_SHOW")
+pcall(events.RegisterEvent, events, "ITEM_DATA_LOAD_RESULT")
 events:SetScript("OnEvent", function(_, event, a1)
-  if event == "REPLICATE_ITEM_LIST_UPDATE" then
+  if event == "ITEM_DATA_LOAD_RESULT" then
+    -- fires for every item the game loads, so nothing is done for those the scan didn't ask for
+    if run and run.loading and run.loading[a1] then guarded(function() onItemLoaded(a1) end)() end
+  elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
     guarded(onData)()
   elseif event == "AUCTION_HOUSE_SHOW_ERROR" then
     onAuctionError(a1)
@@ -557,7 +728,11 @@ events:SetScript("OnEvent", function(_, event, a1)
     atAuctioneer = true
   elseif event == "AUCTION_HOUSE_CLOSED" then
     atAuctioneer = false
-    if run then finish("closed") end
+    if run and run.phase == "reading" and run.lateAt then
+      giveUpOnLinks(run) -- only links were missing: saved with what it has (#111)
+    elseif run then
+      finish("closed")
+    end
   end
 end)
 
@@ -600,9 +775,6 @@ local function statusText()
         ),
         L["keep the auction house open"],
       }
-      if run.early then
-        parts[#parts + 1] = L["requested before the 15 minutes were up, so the server may ignore it"]
-      end
       return run.by and string.format(L["%s asked for a full scan. Waiting for the server…"], run.by)
         or L["Waiting for the server…"],
         table.concat(parts, GW.SEP),
@@ -623,6 +795,18 @@ local function statusText()
     end
   end
   local last = GW.lastScan
+  local at, by = unfinishedScan()
+  if at and not (last and last.requestedAt >= at) then
+    return L["The last full scan didn't finish"],
+      string.format(
+        L["%s started it at %s. The server still counts it: the next one is available at %s."],
+        by,
+        date("%H:%M", at),
+        date("%H:%M", GW.NextScanAt())
+      ),
+      0,
+      { 1, 1, 1 }
+  end
   if last then
     if last.outcome == "saved" then
       return last.by and string.format(
@@ -640,9 +824,9 @@ local function statusText()
         1,
         GW.SIGNAL_BLUE
     elseif last.outcome == "empty" or last.outcome == "timeout" then
-      local next = GW.LastScanDataAt() > 0 and GW.LastScanDataAt() + GW.SCAN_COOLDOWN or nil
+      local next = GW.NextScanAt()
       return L["The server didn't send data"],
-        next and next > GetServerTime() and string.format(
+        next > GetServerTime() and string.format(
           L["Full scans are limited to one every 15 minutes per account. Try again at %s."],
           date("%H:%M", next)
         ) or L["Full scans are limited to one every 15 minutes per account. Try again in a few minutes."],
@@ -655,7 +839,10 @@ local function statusText()
         GW.SIGNAL_ORANGE
     elseif last.outcome == "closed" then
       return L["The auction house closed before the scan finished"],
-        L["Nothing was saved. The 15 minutes count from when the server sent data."],
+        string.format(
+          L["Nothing was saved. The server still counts the scan: the next one is available at %s."],
+          date("%H:%M", GW.NextScanAt())
+        ),
         0,
         GW.SIGNAL_ORANGE
     else
@@ -682,16 +869,12 @@ render = function()
   if run then
     view.start:SetText(L["Scanning…"])
     view.start:Disable()
-    view.anyway:Hide()
   elseif left > 0 then
     view.start:SetText(string.format(L["Next Scan in %s"], GW.ClockText(left)))
     view.start:Disable()
-    -- right after your own successful scan the countdown is certain: no "anyway"
-    view.anyway:SetShown(not (GW.lastScan and GW.lastScan.outcome == "saved"))
   else
     view.start:SetText(L["Start Full Scan"])
     view.start:Enable()
-    view.anyway:Hide()
   end
 
   local hist = (GoldwrightScans and GoldwrightScans.history) or {}
@@ -756,29 +939,7 @@ local function build(parent)
   view.start = UI.NewButton(view)
   view.start:SetSize(240, 32)
   view.start:SetPoint("TOPLEFT", 40, -146)
-  view.start:SetScript("OnClick", function() GW.StartScan(false) end)
-  -- A quiet text link, not a button: the server almost always ignores an early request.
-  view.anyway = CreateFrame("Button", nil, view)
-  view.anyway:SetSize(320, 20)
-  view.anyway:SetPoint("LEFT", view.start, "RIGHT", 14, 0)
-  view.anyway:SetNormalFontObject("GameFontDisableSmall")
-  view.anyway:SetHighlightFontObject("GameFontHighlightSmall")
-  view.anyway:SetText(L["or scan anyway (the server may ignore it)"])
-  view.anyway:GetFontString():SetPoint("LEFT")
-  view.anyway:SetScript("OnClick", function() GW.StartScan(true) end)
-  view.anyway:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText(
-      L["The 15-minute clock is our estimate. The server may ignore an early request; that doesn't reset the clock."],
-      1,
-      1,
-      1,
-      1,
-      true
-    )
-    GameTooltip:Show()
-  end)
-  view.anyway:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  view.start:SetScript("OnClick", function() GW.StartScan() end)
 
   -- Controller (#74): Start full scan isn't under the Scan tab, so the D-pad's down from the tab
   -- went nowhere. Down from the tab goes to it, up from it back to the tab.

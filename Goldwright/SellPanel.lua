@@ -39,10 +39,11 @@ local FAR_ABOVE = 900 -- % above: from here (10x) the warning says "more than 10
 -- The most one listing can total: what a character can hold (9,999,999g 99s 99c). Above it nobody
 -- could buy it, so Post is off and "You get" shows a dash.
 local MAX_LISTING = 99999999999
--- The most units one listing can hold (goldwright-addon #94): no listing on Forever's auction houses
--- has more (777k listings checked, many ammo listings at exactly 10,000), and posting more fails
--- with "wrong amount" or a disconnect. The rest goes up as the next listing.
-local MAX_UNITS = 10000
+-- One listing takes an item from at most 50 bag slots (goldwright-addon #94, #106): 10,000 of ammo
+-- that stacks to 200, 1,000 of what stacks to 20, and less when a stack isn't full. Posting more fails
+-- with "wrong amount" or a disconnect. The game says how much that is (listingLimit); this is only for
+-- when it doesn't answer.
+local MAX_STACKS = 50
 local YOU_GET_FONT, YOU_GET_SMALL = "GameFontNormalHuge", "GameFontNormalLarge" -- "You get": big, or when too wide
 local PRICE_CHECK = {
   normal = {
@@ -138,6 +139,7 @@ local panel -- the frame, created on first use
 ---@field searching boolean? the live search has not answered yet
 ---@field token number? bumped to cancel pending search timers
 ---@field pending SellPendingPost? the post waiting for an answer
+---@field slowPost SlowTimer? times the post, from the first click (Diagnostics.lua, #107)
 ---@field recent SellPendingPost? the last post, kept a while so a late success still moves the queue on
 ---@field advance SellAdvance? set after a successful post until the next item is selected
 local state = { bags = {}, offset = 0, sel = nil, stats = nil, duration = 3, strategy = nil, prices = nil, live = {} }
@@ -617,13 +619,27 @@ end
 ---@return number unit copper per item
 local function postUnit() return getUnitPrice() end
 
---- The most of a commodity one listing can take: what you have, at most MAX_UNITS (#94).
+--- The most of a commodity one listing can take now (#106): the game's own count, what the first 50
+--- bag slots with the item hold. 1,016 Linen Cloth in 51 slots with a 16 among them gave 996
+--- (2026-12-12), and posting 1,000 of it disconnected. Without an answer, 50 full stacks.
 ---@param g SellBagItem
 ---@return number
-local function maxQuantity(g) return math.min(g.count, MAX_UNITS) end
+local function listingLimit(g)
+  local loc = C_AuctionHouse.GetAvailablePostCount and findLocation(g.itemID, g.variant)
+  if loc then
+    local ok, n = pcall(C_AuctionHouse.GetAvailablePostCount, loc)
+    if ok and type(n) == "number" and n > 0 then return n end
+  end
+  return MAX_STACKS * math.max(1, GW.MaxStack(g.itemID) or 1)
+end
 
---- The quantity to post: commodities post up to MAX_UNITS in one listing (from the box, capped at
---- what you have); other items post one auction per click.
+--- The most of a commodity you can post now: what you have, at most one listing's limit.
+---@param g SellBagItem
+---@return number
+local function maxQuantity(g) return math.min(g.count, listingLimit(g)) end
+
+--- The quantity to post: commodities post up to maxQuantity in one listing (from the box); other
+--- items post one auction per click.
 ---@return number
 local function quantity()
   local g = state.sel
@@ -751,8 +767,8 @@ local function recalc()
       auctionHours
     )
   end
-  if g.isCommodity and g.count > MAX_UNITS and warn == "" then
-    warn = string.format(L["One listing holds at most %s: post the rest next."], GW.Number(MAX_UNITS))
+  if g.isCommodity and g.count > listingLimit(g) and warn == "" then
+    warn = string.format(L["One listing holds at most %s: post the rest next."], GW.Number(listingLimit(g)))
   end
   if tooHigh then
     warn = string.format(L["Too high: one listing can't be more than %s in total."], GW.Money(MAX_LISTING))
@@ -938,6 +954,8 @@ end
 --- its chart and starts its search.
 ---@param g SellBagItem
 local function selectItem(g)
+  GW.SlowDrop(state.slowPost) -- a refused click on another item
+  state.slowPost = nil
   state.sel = g
   state.strategy = nil
   state.typed = nil
@@ -1009,6 +1027,7 @@ end
 --- Stops waiting for the pending post. It stays "recent" for a while so a late success still moves
 --- the queue on (an unrelated error message can arrive while a post is on its way).
 local function finishPending()
+  GW.SlowEnd(state.slowPost, "not posted")
   if state.pending then state.recent = state.pending end
   state.pending = nil
   if state.sel then recalc() end
@@ -1052,6 +1071,7 @@ local function onPosted()
   local p = postInFlight()
   if not p or p.done then return end
   p.done = true
+  GW.SlowEnd(state.slowPost)
   state.recent = nil
   GoldwrightDB.durations = GoldwrightDB.durations or {}
   GoldwrightDB.durations[p.itemID] = p.duration
@@ -1072,6 +1092,13 @@ local function onPosted()
   C_Timer.After(3.1, tryAdvance)
 end
 
+--- Starts timing a post for the bug report (#107), unless refused clicks already started it.
+---@param name string
+local function timePost(name)
+  local t = state.slowPost
+  if not t or t.sentAt then state.slowPost = GW.SlowStart("post of " .. tostring(name)) end
+end
+
 --- Posts one listing of the selected item (SELL-12), or confirms a post the auction house asked about.
 --- Also the key binding (GW.PostSelected); does nothing unless the Sell tab is shown.
 local function postSelected()
@@ -1086,6 +1113,8 @@ local function postSelected()
   if p and p.warning then
     if GetTime() - (p.warnedAt or 0) < GW.CONFIRM_DELAY then return end -- a double click or held key
     p.warning = nil
+    state.slowPost = GW.SlowStart("post of " .. tostring(p.name))
+    state.slowPost.sentAt = GetTime()
     local loc = findLocation(p.itemID, p.variant) or p.loc
     if p.commodity and C_AuctionHouse.ConfirmPostCommodity then
       C_AuctionHouse.ConfirmPostCommodity(loc, p.duration, p.qty, p.unit)
@@ -1104,6 +1133,8 @@ local function postSelected()
   local loc = findLocation(g.itemID, g.variant)
   if not loc then return toast(L["Can't find that item in your bags any more."], GW.SIGNAL_ORANGE) end
   if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+    timePost(g.name)
+    state.slowPost.reason = "busy" -- timed from the first click it refuses (#107)
     return toast(L["The auction house is busy: click again in a moment."], GW.SIGNAL_ORANGE)
   end
 
@@ -1124,12 +1155,14 @@ local function postSelected()
     commodity = g.isCommodity,
     countBefore = itemCount(g.itemID),
     order = order,
-    -- gear with copies left, or more units than one listing holds: the same item again (SELL-13, #94)
-    keepSame = (g.isCommodity and g.count > MAX_UNITS) or (not g.isCommodity and g.count > 1),
+    -- gear with copies left, or more units than one listing holds: the same item again (SELL-13, #94, #106)
+    keepSame = (g.isCommodity and g.count > listingLimit(g)) or (not g.isCommodity and g.count > 1),
     at = GetTime(),
   }
   local token = state.pending
   GW.MarketCard.StopSearch() -- the item's search timers stop here
+  timePost(g.name)
+  state.slowPost.sentAt = GetTime()
   if g.isCommodity then
     C_AuctionHouse.PostCommodity(loc, state.duration, qty, unit)
   else
@@ -1142,6 +1175,7 @@ local function postSelected()
   C_Timer.After(POST_TIMEOUT, function()
     if state.pending == token and not token.warning then
       toast(L["No answer from the auction house. Check your auctions before posting again."], GW.SIGNAL_ORANGE)
+      GW.SlowEnd(state.slowPost, "no answer")
       finishPending()
     end
   end)
@@ -1892,6 +1926,8 @@ ev:SetScript("OnEvent", function(_, event, arg1, arg2)
     return
   elseif event == "AUCTION_HOUSE_CLOSED" then
     state.pending, state.advance, state.recent = nil, nil, nil
+    GW.SlowDrop(state.slowPost)
+    state.slowPost = nil
     if panel then panel:Hide() end
     return
   end
@@ -1917,6 +1953,7 @@ ev:SetScript("OnEvent", function(_, event, arg1, arg2)
     if state.pending then
       state.pending.warning = true
       state.pending.warnedAt = GetTime()
+      GW.SlowEnd(state.slowPost) -- it answered; from here the player decides
       toast(L["The auction house asks you to confirm this price. Click Post again to confirm."], GW.SIGNAL_ORANGE)
       recalc()
       C_Timer.After(GW.CONFIRM_DELAY + 0.05, recalc)

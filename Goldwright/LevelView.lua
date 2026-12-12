@@ -11,6 +11,10 @@
 --- need column follows the bags (and bank, as far as the client knows it) and the skill: materials of
 --- steps already done drop out (#101).
 ---
+--- A recipe the character doesn't know can be ignored from its step's details (#109): the plan is worked
+--- out again without it. "Ignored recipes" under the route opens the list, in place of the shopping
+--- list, to use one again.
+---
 --- Read-only: only our own frames; client getters only (C_TradeSkillUI.GetRecipeInfo, GetItemCount,
 --- item info, C_Map.GetAreaInfo, UnitName).
 local _, GW = ...
@@ -46,6 +50,9 @@ local STEP_W = 422 -- the route card
 local LIST_TOP = 30 -- rows start under the card's caption
 local STEP_AREA = 312 -- height the route rows can use
 local CRAFT_H, LINE_H, DETAIL_H = 36, 24, 76
+local IGNORE_H = 28 -- more for the details with Ignore This Recipe (#109)
+local OFFER_W = STEP_W - 64 - 100 -- a gap offer's text, left of Use Again
+local IGNORED_ROWS, IGNORED_H = 6, 46
 local STEP_ROWS = math.floor(STEP_AREA / LINE_H) + 1 -- row frames: enough for a page of short rows
 local SHOP_X = 6 + STEP_W + 6
 local SHOP_W = INNER_W - SHOP_X - 6
@@ -61,6 +68,8 @@ local COST_W, COUNT_W = 96, 58 -- money with coin icons needs ~96 px ("36g 44s 5
 ---@field matOffset number scroll offset into the materials
 ---@field open table|nil the step whose details are open
 ---@field shopping table|nil GW.LevelPlanShopping rows
+---@field ignoredOpen boolean|nil the ignored recipes show in place of the shopping list (#109)
+---@field ignoredOffset number|nil scroll offset into them
 local state = { stepOffset = 0, matOffset = 0 }
 local view -- the frame, built on first Show
 
@@ -174,6 +183,7 @@ end
 --- still inside it.
 local function loadPlan()
   local line = openLine()
+  if line ~= state.line then state.ignoredOpen = nil end
   state.line = line
   if not line then
     state.plan, state.why = nil, "no window"
@@ -305,20 +315,39 @@ function GW.PatternWhere(p)
   return rep and (where .. GW.SEP .. rep) or where
 end
 
+--- How to learn a recipe: its pattern's price and where it comes from, or the trainer and the price.
+---@param spell number
+---@param learn table { cost, pattern } as in a plan's step
+---@return string
+local function learnText(spell, learn)
+  if learn.pattern then
+    local p = GW.RecipePattern and GW.RecipePattern(state.plan.skillLine, spell)
+    local price = learn.cost and money(learn.cost) or L["price unknown"]
+    return string.format(L["Pattern · %s"], price) .. GW.SEP .. GW.PatternWhere(p)
+  end
+  return learn.cost and string.format(L["Learn at a trainer · %s"], GW.Money(learn.cost)) or L["Learn at a trainer"]
+end
+
+--- How a craft step's recipe is learned. A rank splits a recipe's points into two steps, and only the
+--- first carries it.
+---@param s GoldwrightLevelStep
+---@return table|nil learn
+local function learnOf(s)
+  if s.learn then return s.learn end
+  for _, other in ipairs(state.plan.steps) do
+    if other.spell == s.spell and other.learn then return other.learn end
+  end
+  return nil
+end
+
 --- The second line of a craft step: how to learn it, and anything to craft first.
 ---@param s GoldwrightLevelStep
 ---@return string
 local function stepSub(s)
   local parts = {}
-  if s.learn and not knowsNow(s.spell) then
-    if s.learn.pattern then
-      local p = GW.RecipePattern and GW.RecipePattern(state.plan.skillLine, s.spell)
-      local price = s.learn.cost and money(s.learn.cost) or L["price unknown"]
-      parts[#parts + 1] = string.format(L["Pattern · %s"], price) .. GW.SEP .. GW.PatternWhere(p)
-    else
-      parts[#parts + 1] = s.learn.cost and string.format(L["Learn at a trainer · %s"], GW.Money(s.learn.cost))
-        or L["Learn at a trainer"]
-    end
+  local learn = learnOf(s)
+  if learn and not knowsNow(s.spell) then
+    parts[#parts + 1] = learnText(s.spell, learn)
   else
     parts[#parts + 1] = L["Known"]
   end
@@ -340,21 +369,41 @@ local function stepSub(s)
 end
 
 --- The route's rows: the steps (gather steps where no recipe gives points, #49), then a note where
---- no recipe gives points any more.
+--- no recipe gives points any more, with the recipes left out that would continue it (#109).
 ---@return table[]
 local function routeRows()
   local t = {}
   for _, s in ipairs(state.plan and state.plan.steps or {}) do
     t[#t + 1] = s
   end
-  if state.plan and state.plan.gap then t[#t + 1] = { kind = "gap", from = state.plan.gap } end
+  local plan = state.plan
+  if plan and plan.gap then
+    local offers = plan.gapOffers or {}
+    t[#t + 1] = { kind = "gap", from = plan.gap, to = plan.gapTo, offers = offers[1] and offers or nil }
+    for _, o in ipairs(offers) do
+      t[#t + 1] = { kind = "offer", from = plan.gap, offer = o }
+    end
+    if (plan.gapMore or 0) > 0 then t[#t + 1] = { kind = "more", from = plan.gap, n = plan.gapMore } end
+  end
   return t
 end
+
+--- Height of a route row without its details: two lines of text or one.
+---@param s table
+---@return number
+local function baseHeight(s)
+  return (s.kind == "craft" or s.kind == "offer" or (s.kind == "gap" and s.offers)) and CRAFT_H or LINE_H
+end
+
+--- Height of a step's details: more with the Ignore button, for a recipe not known yet (#109).
+---@param s table
+---@return number
+local function detailHeight(s) return DETAIL_H + (knowsNow(s.spell) and 0 or IGNORE_H) end
 
 --- Height a route row takes, with its details when open.
 ---@param s table
 ---@return number
-local function rowHeight(s) return (s.kind == "craft" and CRAFT_H or LINE_H) + (state.open == s and DETAIL_H or 0) end
+local function rowHeight(s) return baseHeight(s) + (state.open == s and detailHeight(s) or 0) end
 
 --- The furthest the route scrolls: the last rows fill the card.
 ---@param rows table[]
@@ -420,21 +469,67 @@ local function fillDetail(d, s)
     step[#step + 1] = string.format("%s %d / %d", itemName(rg[1]), have(rg[1]), rg[2] * safe)
   end
   d.step:SetText(table.concat(step, GW.SEP))
+  d:SetHeight(detailHeight(s))
+  d.ignore:SetShown(not knowsNow(s.spell))
 end
 
---- Draws one route row: a craft step, a rank to train, points to gather (#49) or the gap note.
+--- Draws a recipe that would continue the plan at a gap (#109): how far it gives points, how to learn
+--- it, and Use Again when the player ignored it.
+---@param row table
+---@param o table one of the plan's gapOffers
+local function drawOffer(row, o)
+  local name, icon = recipeInfo(o.spell)
+  row.range:SetText("")
+  row.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+  row.name:SetText(name .. "  |cff9a9aa2" .. string.format(L["gives points to %d"], o.to) .. "|r")
+  setColor(row.name, T.text)
+  row.sub:SetText(knowsNow(o.spell) and L["Known"] or learnText(o.spell, o.learn))
+  row.again:SetShown(o.ignored == true and GW.LevelIgnored(state.plan.skillLine)[o.spell] == true)
+end
+
+--- Draws one route row: a craft step, a rank to train, points to gather (#49), the gap note, or a
+--- recipe that would continue the plan there (#109).
 ---@param row table
 ---@param s table
 ---@param skill number the character's skill now
 local function drawRow(row, s, skill)
   local craft = s.kind == "craft"
   local done = (craft or s.kind == "gather") and skill >= s.to or (s.kind == "rank" and skill > s.from)
-  local current = not done and s.kind ~= "gap" and skill >= s.from and (s.kind == "rank" or skill < s.to)
-  row.icon:SetShown(craft)
-  row.sub:SetShown(craft)
+  local offer = s.kind == "offer"
+  local atGap = offer or s.kind == "gap" or s.kind == "more"
+  local current = not done and not atGap and skill >= s.from and (s.kind == "rank" or skill < s.to)
+  local x = offer and 64 or craft and 100 or 68
+  local width = offer and OFFER_W or s.kind == "gap" and STEP_W - 68 - 14 or STEP_W - 100 - 56
+  row.icon:SetShown(craft or offer)
+  row.icon:SetPoint("LEFT", offer and 30 or 66, 0)
+  row.sub:SetShown(baseHeight(s) == CRAFT_H)
+  row.sub:SetPoint("BOTTOMLEFT", x, 5)
+  row.sub:SetWidth(width)
   row.count:SetShown(craft)
+  row.again:Hide()
   row.name:ClearAllPoints()
-  if craft then
+  row.name:SetWidth(width)
+  if offer then
+    row.name:SetPoint("TOPLEFT", x, -4)
+    drawOffer(row, s.offer)
+  elseif s.kind == "gap" and s.offers then
+    row.range:SetText(string.format("%d-%d", s.from, s.to))
+    row.name:SetPoint("TOPLEFT", x, -4)
+    local ignored = false
+    for _, o in ipairs(s.offers) do
+      ignored = ignored or o.ignored
+    end
+    row.name:SetText(
+      ignored and L["Only recipes you left out give points here."] or L["No trainer recipe gives points here."]
+    )
+    setColor(row.name, T.warnText)
+    row.sub:SetText(string.format(L["The plan stops at %d."], s.from))
+  elseif s.kind == "more" then
+    row.range:SetText("")
+    row.name:SetPoint("LEFT", x, 0)
+    row.name:SetText(string.format(L["+ %d more"], s.n))
+    setColor(row.name, T.faint)
+  elseif craft then
     row.range:SetText(string.format("%d-%d", s.from, s.to))
     local name, icon = recipeInfo(s.spell)
     row.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
@@ -474,8 +569,8 @@ local function renderSteps()
   local y, i = 0, state.stepOffset + 1
   for _, row in ipairs(view.steps) do
     local s = rows[i]
-    if s and y + rowHeight(s) - (state.open == s and DETAIL_H or 0) <= STEP_AREA then
-      local h = s.kind == "craft" and CRAFT_H or LINE_H
+    if s and y + baseHeight(s) <= STEP_AREA then
+      local h = baseHeight(s)
       row.s = s
       row:ClearAllPoints()
       row:SetPoint("TOPLEFT", view.routeList, "TOPLEFT", 0, -y)
@@ -483,12 +578,12 @@ local function renderSteps()
       drawRow(row, s, skill)
       row:Show()
       y = y + h
-      if state.open == s and y + DETAIL_H <= STEP_AREA then
+      if state.open == s and y + detailHeight(s) <= STEP_AREA then
         view.detail:ClearAllPoints()
         view.detail:SetPoint("TOPLEFT", view.routeList, "TOPLEFT", 0, -y)
         fillDetail(view.detail, s)
         view.detail:Show()
-        y = y + DETAIL_H
+        y = y + detailHeight(s)
       end
       i = i + 1
     else
@@ -601,6 +696,69 @@ local function renderShopping()
   view.unknown:SetText(unknown and L["Some prices are unknown; the total leaves them out."] or "")
 end
 
+--- The ignored recipes of the open profession (#109), by name. One the character has learned since
+--- leaves the list for good.
+---@return table[] list { spell, name, icon }
+local function ignoredList()
+  local list = {}
+  if not state.line then return list end
+  for spell in pairs(GW.LevelIgnored(state.line)) do
+    local name, icon = recipeInfo(spell)
+    list[#list + 1] = { spell = spell, name = name, icon = icon }
+  end
+  for i = #list, 1, -1 do
+    if knowsNow(list[i].spell) then
+      GW.SetLevelIgnored(state.line, list[i].spell, false)
+      table.remove(list, i)
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.name ~= b.name then return a.name < b.name end
+    return a.spell < b.spell
+  end)
+  return list
+end
+
+--- Draws the link under the route and, when open, the ignored recipes in place of the shopping list.
+local function renderIgnored()
+  local list = ignoredList()
+  if #list == 0 then state.ignoredOpen = nil end
+  view.ignoredLink:SetText("|cff8fb0ff" .. string.format(L["Ignored recipes (%d)"], #list) .. "|r")
+  local text = view.ignoredLink:GetFontString()
+  view.ignoredLink:SetWidth(math.max(40, math.ceil(text and text:GetStringWidth() or 0) + 4))
+  view.ignoredLink:SetShown(#list > 0)
+  view.shopCard:SetShown(not state.ignoredOpen)
+  view.ignoredCard:SetShown(state.ignoredOpen == true)
+  if not state.ignoredOpen then return end
+  state.ignoredOffset = math.max(0, math.min(state.ignoredOffset or 0, #list - IGNORED_ROWS))
+  for i, row in ipairs(view.ignored) do
+    local e = list[i + state.ignoredOffset]
+    row.e = e
+    row:SetShown(e ~= nil)
+    if e then
+      local r = GW.RecipeInfo(state.line, e.spell)
+      local trainer = r and r.trainer
+      row.icon:SetTexture(e.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+      row.name:SetText(e.name)
+      e.where = trainer and L["Learn at a trainer"]
+        or string.format(L["Pattern · %s"], GW.PatternWhere(GW.RecipePattern(state.line, e.spell)))
+      row.sub:SetText(e.where)
+      local cost
+      if trainer then
+        cost = r.cost
+      else
+        cost = GW.PatternPrice(state.line, e.spell)
+      end
+      row.cost:SetText(cost and money(cost) or L["price unknown"])
+    end
+  end
+  view.ignoredNote:SetText(
+    GW.Opt("levelTrainerOnly")
+        and L["Use trainer recipes only is on in Settings: the plan also leaves out recipes trainers don't teach."]
+      or L["Only for this character. When you learn an ignored recipe, it leaves this list and the next Re-plan can use it."]
+  )
+end
+
 --- Draws the summary card: how far, the target, the total, crafts left, what to learn, Re-plan.
 ---@param plan GoldwrightLevelPlan|nil
 ---@param showStats boolean
@@ -661,6 +819,8 @@ local function render()
       msg =
         L["Level up covers Alchemy, Blacksmithing, Enchanting, Engineering, Leatherworking, Tailoring, First Aid, Mining and Cooking."]
     end
+  elseif plan.from >= plan.to and plan.gap then
+    msg = nil -- at the gap itself: the route says what would continue it (#109)
   elseif plan.from >= plan.to and plan.to < 300 then
     msg = string.format(L["You reached %d. Pick a higher target to plan further."], plan.to)
   elseif plan.from >= plan.to then
@@ -674,11 +834,32 @@ local function render()
   renderSummary(plan, msg == nil)
   if not plan or msg then return end
   view.routeNote:SetText(ROUTE_NOTES[plan.route or "cheapest"] or ROUTE_NOTES.cheapest) -- older plans: cheapest
-  view.gatherNote:SetShown(GW.PROFESSION_GATHER[plan.skillLine] == true)
+  view.gatherNote:SetShown(plan.trainerOnly == true or GW.PROFESSION_GATHER[plan.skillLine] == true)
+  view.gatherNote:SetText(
+    plan.trainerOnly and L["Recipes from trainers and ones you know"] or L["Mining ore nodes raises the skill too."]
+  )
   renderSteps()
   renderShopping()
+  renderIgnored()
 end
 GW.LevelView.Render = render
+
+--- Ignores a recipe, or uses it again, and plans again (#109).
+---@param spell number
+---@param on boolean
+local function setIgnored(spell, on)
+  if not state.line then return end
+  GW.SetLevelIgnored(state.line, spell, on)
+  replan()
+  render()
+end
+
+--- Opens the ignored recipes in place of the shopping list, or closes them.
+local function toggleIgnored()
+  state.ignoredOpen = not state.ignoredOpen or nil
+  state.ignoredOffset = 0
+  render()
+end
 
 --- Turns what's left to buy into a Goldwright shopping list ("Level up: First Aid"), replacing an
 --- older one of the same name. Vendor goods are left out: buy those from a vendor.
@@ -812,9 +993,17 @@ local function buildRoute(body)
   view.gatherNote:SetPoint("LEFT", caption, "RIGHT", 12, 0)
   view.gatherNote:SetPoint("RIGHT", head, "LEFT", -12, 0)
   view.gatherNote:SetWordWrap(false)
-  view.gatherNote:SetText(L["Mining ore nodes raises the skill too."])
+  view.ignoredLink = CreateFrame("Button", nil, card)
+  view.ignoredLink:SetSize(140, 16)
+  view.ignoredLink:SetPoint("BOTTOMRIGHT", -10, 4)
+  view.ignoredLink:SetNormalFontObject("GameFontHighlightSmall")
+  view.ignoredLink:SetText(" ")
+  view.ignoredLink:GetFontString():SetPoint("RIGHT")
+  view.ignoredLink:SetScript("OnClick", toggleIgnored)
   view.routeFoot = UI.Text(card, "GameFontDisableSmall", "faint", "LEFT")
   view.routeFoot:SetPoint("BOTTOMLEFT", 12, 7)
+  view.routeFoot:SetPoint("BOTTOMRIGHT", view.ignoredLink, "BOTTOMLEFT", -8, 3)
+  view.routeFoot:SetWordWrap(false)
 
   local list = CreateFrame("Frame", nil, card)
   list:SetPoint("TOPLEFT", 1, -LIST_TOP)
@@ -869,6 +1058,11 @@ local function buildRoute(body)
     row.count = fs(row, "GameFontHighlight", "RIGHT")
     row.count:SetPoint("RIGHT", -12, 0)
     row.count:SetWidth(50)
+    row.again = UI.Button(row, L["Use Again"], 84, 20, function()
+      if row.s and row.s.offer then setIgnored(row.s.offer.spell, false) end
+    end)
+    row.again:SetPoint("RIGHT", -10, 0)
+    row.again:Hide()
     row:SetScript("OnClick", function(self)
       if self.s and self.s.kind == "craft" then toggleStep(self.s) end
     end)
@@ -914,6 +1108,14 @@ local function buildRoute(body)
   d.crafts = line(L["Crafts"], -30)
   d.each = line(L["Each craft"], -45)
   d.step = line(L["For this step"], -60)
+  d.ignore = UI.Button(d, L["Ignore This Recipe"], 150, 20, function()
+    if state.open then setIgnored(state.open.spell, true) end
+  end)
+  d.ignore:SetPoint("TOPLEFT", 92, -78)
+  UI.HoverTip(
+    d.ignore,
+    L["Plans again without this recipe, at today's prices. To bring it back, click Ignored recipes under the route."]
+  )
   d:Hide()
   view.detail = d
 end
@@ -1012,6 +1214,78 @@ local function buildShopping(body)
   view.shop:SetPoint("BOTTOMLEFT", 12, 10)
 end
 
+--- Builds the ignored recipes' card (#109), in the shopping card's place.
+---@param body table
+local function buildIgnored(body)
+  local card = UI.Card(body)
+  view.ignoredCard = card
+  card:SetPoint("TOPLEFT", SHOP_X, CARDS_TOP)
+  card:SetPoint("BOTTOMRIGHT", -6, 6)
+  card:Hide()
+  UI.Caption(card, L["Ignored recipes"], 12, -9)
+  local close = UI.NewCloseButton(card)
+  close:SetSize(22, 22)
+  close:SetPoint("TOPRIGHT", -5, -4)
+  close:SetScript("OnClick", toggleIgnored)
+  view.ignoredClose = close
+  local list = CreateFrame("Frame", nil, card)
+  list:SetPoint("TOPLEFT", 1, -LIST_TOP)
+  list:SetSize(SHOP_W - 2, IGNORED_ROWS * IGNORED_H)
+  list:EnableMouseWheel(true)
+  list:SetScript("OnMouseWheel", function(_, delta)
+    state.ignoredOffset = (state.ignoredOffset or 0) - delta -- renderIgnored keeps it on the list
+    renderIgnored()
+  end)
+  view.ignored = {}
+  if GW.Gamepad then
+    GW.Gamepad.ScrollList(list, function() return view.ignored end, function() return state.ignoredOffset or 0 end)
+  end -- the D-pad scrolls it too (#57)
+  local textW = SHOP_W - 2 - 44 - 104
+  for i = 1, IGNORED_ROWS do
+    local row = CreateFrame("Frame", nil, list)
+    row:SetSize(SHOP_W - 2, IGNORED_H)
+    row:SetPoint("TOPLEFT", 0, -(i - 1) * IGNORED_H)
+    local line = UI.Rule(row, "rowLine")
+    line:SetPoint("TOPLEFT")
+    line:SetPoint("TOPRIGHT")
+    line:SetHeight(1)
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(26, 26)
+    row.icon:SetPoint("LEFT", 10, 0)
+    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    row.name = fs(row, "GameFontHighlight", "LEFT")
+    row.name:SetPoint("TOPLEFT", 44, -4)
+    row.name:SetWidth(textW)
+    row.name:SetWordWrap(false)
+    row.sub = UI.Text(row, "GameFontDisableSmall", "faint", "LEFT")
+    row.sub:SetPoint("TOPLEFT", 44, -19)
+    row.sub:SetWidth(textW)
+    row.sub:SetHeight(24) -- two lines; the tooltip has it all
+    row.sub:SetJustifyV("TOP")
+    row.cost = fs(row, "GameFontHighlightSmall", "RIGHT")
+    row.cost:SetPoint("TOPRIGHT", -10, -5)
+    row.cost:SetWidth(COST_W)
+    row.cost:SetWordWrap(false)
+    row.again = UI.Button(row, L["Use Again"], 92, 20, function()
+      if row.e then setIgnored(row.e.spell, false) end
+    end)
+    row.again:SetPoint("BOTTOMRIGHT", -8, 3)
+    row:EnableMouse(true)
+    row:SetScript("OnEnter", function(self)
+      if not self.e then return end
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:SetText(self.e.name)
+      GameTooltip:AddLine(self.e.where, 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    view.ignored[i] = row
+  end
+  view.ignoredNote = UI.Text(card, "GameFontDisableSmall", "faint", "LEFT")
+  view.ignoredNote:SetPoint("BOTTOMLEFT", 12, 8)
+  view.ignoredNote:SetWidth(SHOP_W - 24)
+end
+
 --- Builds the tab inside `parent` (the Crafting window's inset).
 ---@param parent table
 local function create(parent)
@@ -1029,6 +1303,7 @@ local function create(parent)
   view.body = body
   buildRoute(body)
   buildShopping(body)
+  buildIgnored(body)
 
   -- The route in use, on the window's status line (right; the prices' source is on the left).
   view.routeNote = UI.Text(view, "GameFontDisableSmall", "faint", "RIGHT")

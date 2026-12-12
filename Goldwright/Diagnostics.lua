@@ -138,6 +138,8 @@ end
 ---@param what string description
 function GW.NoteRequest(fn, who, what)
   trail[#trail + 1] = { t = GetTime(), fn = fn, by = who, what = what }
+  if GW.SlowSeen then GW.SlowSeen(fn .. " by " .. who) end
+  if GW.ScanStep then GW.ScanStep(fn .. " by " .. who) end
   while #trail > TRAIL_MAX do
     table.remove(trail, 1)
   end
@@ -192,6 +194,209 @@ function GW.ErrorLines()
   return out
 end
 
+---------------------------------------------------------------------------
+-- slow price checks and posts (goldwright-addon #107)
+---------------------------------------------------------------------------
+--- Seconds from which a price check or a post is remembered, for the bug report.
+GW.SLOW_SECONDS = 5
+--- Records kept in GoldwrightDB.slowLog.
+GW.SLOW_LOG_MAX = 5
+--- Callers named in one record, the busiest first.
+local SLOW_CALLERS = 4
+
+---@class SlowTimer
+---@field what string what is timed: "prices for Copper Bar"
+---@field started number GetTime() at the start
+---@field sentAt number? when the request went out; before that it waits for its turn
+---@field reason string? why it waits: "busy" or "limit" (GW.SearchBlocked)
+---@field seen table<string, number> requests anyone sent while it waited, counted: "ReplicateItems by X"
+---@field before string? the last request before it started, and how long before
+
+---@type table<SlowTimer, boolean>
+local timers = {}
+
+--- Starts timing a price check or a post.
+---@param what string
+---@return SlowTimer
+function GW.SlowStart(what)
+  local now, last = GetTime(), trail[#trail]
+  local t = { what = what, started = now, seen = {} }
+  if last then t.before = string.format("%s by %s %.0fs earlier", last.fn, last.by, now - last.t) end
+  timers[t] = true
+  return t
+end
+
+--- Counts a request for every timer still waiting for its turn (called by GW.NoteRequest).
+---@param text string "function by caller"
+function GW.SlowSeen(text)
+  for t in pairs(timers) do
+    if t.reason and not t.sentAt then t.seen[text] = (t.seen[text] or 0) + 1 end
+  end
+end
+
+--- Stops a timer without a record.
+---@param t SlowTimer?
+function GW.SlowDrop(t)
+  if t then timers[t] = nil end
+end
+
+--- Stops a timer, and remembers it when it took GW.SLOW_SECONDS or longer. Does nothing the second time.
+---@param t SlowTimer?
+---@param outcome string? how it ended, when not well: "gave up", "no answer"
+function GW.SlowEnd(t, outcome)
+  if not (t and timers[t]) then return end
+  timers[t] = nil
+  local now = GetTime()
+  if now - t.started < GW.SLOW_SECONDS or not GoldwrightDB then return end
+  local parts = {}
+  if t.reason then
+    parts[#parts + 1] = string.format("waited %.0fs for its turn: %s", (t.sentAt or now) - t.started, t.reason)
+  end
+  if t.sentAt then parts[#parts + 1] = string.format("%.0fs for the answer", now - t.sentAt) end
+  if outcome then parts[#parts + 1] = outcome end
+  local text = string.format("%s: %.0fs (%s)", t.what, now - t.started, table.concat(parts, ", "))
+  if t.reason then
+    local who = {}
+    for k in pairs(t.seen) do
+      who[#who + 1] = k
+    end
+    table.sort(who, function(a, b)
+      if t.seen[a] ~= t.seen[b] then return t.seen[a] > t.seen[b] end
+      return a < b
+    end)
+    for i = 1, math.min(#who, SLOW_CALLERS) do
+      who[i] = who[i] .. " x" .. t.seen[who[i]]
+    end
+    text = text
+      .. "; meanwhile "
+      .. (
+        #who > 0 and table.concat(who, ", ", 1, math.min(#who, SLOW_CALLERS))
+        or "no request seen, last " .. (t.before or "none")
+      )
+  end
+  GoldwrightDB.slowLog = GoldwrightDB.slowLog or {}
+  local log = GoldwrightDB.slowLog
+  log[#log + 1] = GW.Stamp() .. " " .. text
+  while #log > GW.SLOW_LOG_MAX do
+    table.remove(log, 1)
+  end
+  GW.Log("SLOW %s", text)
+end
+
+---------------------------------------------------------------------------
+-- full scan requests (goldwright-addon #108)
+---------------------------------------------------------------------------
+--- Records kept in GoldwrightDB.scanLog.
+GW.SCAN_LOG_MAX = 5
+--- Steps one record names; a drop is always named.
+local SCAN_STEPS = 8
+
+--- What the game does with requests to the auction house, as the record says it. The events don't
+--- say which request they are about, so the record keeps their order and times.
+local THROTTLE_STEPS = {
+  AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED = "queued",
+  AUCTION_HOUSE_THROTTLED_MESSAGE_SENT = "sent",
+  AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED = "DROPPED",
+  AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED = "response",
+  AUCTION_HOUSE_THROTTLED_SYSTEM_READY = "ready",
+}
+
+---@class ScanTrace
+---@field head string "12-12 20:01:05 Alliance: ready, before: none"
+---@field started number GetTime() of the request
+---@field steps { text: string, at: number, n: number }[]
+---@field more number steps left out
+---@field sending boolean? inside Goldwright's own request
+---@field answer string? "298,614 listings after 51.7s"
+---@field outcome string? how the scan ended
+---@field saved string? the record as last written to the log
+
+---@type ScanTrace|nil the last full scan Goldwright asked for; kept after it ends, for late listings
+local scanTrace
+
+--- Sends Goldwright's full scan request, recording whether the auction house was ready for it and
+--- what the game does with it.
+---@param house string the house's name
+---@param send function sends the request
+function GW.TraceScan(house, send)
+  local ready = C_AuctionHouse.IsThrottledMessageSystemReady
+  local last = trail[#trail]
+  scanTrace = {
+    head = string.format(
+      "%s %s: %s, before: %s",
+      GW.Stamp(),
+      house,
+      not ready and "ready unknown" or ready() and "ready" or "NOT READY",
+      last and string.format("%s by %s %.1fs", last.fn, last.by, GetTime() - last.t) or "none"
+    ),
+    started = GetTime(),
+    steps = {},
+    more = 0,
+    sending = true,
+  }
+  send()
+  scanTrace.sending = nil
+end
+
+--- The record's text, or an updated one, in GoldwrightDB.scanLog.
+---@param t ScanTrace
+local function saveScanTrace(t)
+  if not GoldwrightDB then return end
+  local parts = {}
+  for _, s in ipairs(t.steps) do
+    parts[#parts + 1] = string.format("%s%s %.1fs", s.text, s.n > 1 and " x" .. s.n or "", s.at)
+  end
+  if t.more > 0 then parts[#parts + 1] = "+" .. t.more .. " more" end
+  local text = t.head .. "; " .. (#parts > 0 and table.concat(parts, ", ") or "nothing seen")
+  if t.outcome then text = text .. "; " .. t.outcome end
+  if t.answer then text = text .. "; " .. t.answer end
+  GoldwrightDB.scanLog = GoldwrightDB.scanLog or {}
+  local log = GoldwrightDB.scanLog
+  if t.saved and log[#log] == t.saved then
+    log[#log] = text
+  else
+    log[#log + 1] = text
+  end
+  t.saved = text
+  while #log > GW.SCAN_LOG_MAX do
+    table.remove(log, 1)
+  end
+end
+
+--- Notes a step while a full scan waits for its listings. The same step again only counts up.
+---@param text string
+function GW.ScanStep(text)
+  local t = scanTrace
+  if not t or t.outcome or t.answer then return end
+  if t.sending and text:find("^ReplicateItems") then return end -- the request itself
+  local last = t.steps[#t.steps]
+  if last and last.text == text then
+    last.n = last.n + 1
+  elseif #t.steps < SCAN_STEPS or text == "DROPPED" then
+    t.steps[#t.steps + 1] = { text = text, at = GetTime() - t.started, n = 1 }
+  else
+    t.more = t.more + 1
+  end
+end
+
+--- The listings came, maybe after Goldwright stopped waiting.
+---@param total number
+function GW.ScanAnswered(total)
+  local t = scanTrace
+  if not t or t.answer then return end
+  t.answer = string.format("%d listings after %.1fs", total, GetTime() - t.started)
+  saveScanTrace(t)
+end
+
+--- The scan Goldwright asked for ended.
+---@param outcome string Scan.lua's outcome: "saved", "timeout", "closed" ...
+function GW.ScanEnded(outcome)
+  local t = scanTrace
+  if not t or t.outcome then return end
+  t.outcome = string.format("%s at %.0fs", outcome, GetTime() - t.started)
+  saveScanTrace(t)
+end
+
 -- Watch the request functions. hooksecurefunc runs our function after the real one, with the same
 -- arguments; the real call is untouched.
 if hooksecurefunc and C_AuctionHouse then
@@ -203,6 +408,13 @@ if hooksecurefunc and C_AuctionHouse then
     end
   end
 end
+
+-- What the game does with requests, for the scan record (#108).
+local throttle = CreateFrame("Frame")
+for e in pairs(THROTTLE_STEPS) do
+  pcall(throttle.RegisterEvent, throttle, e)
+end
+throttle:SetScript("OnEvent", function(_, event) GW.ScanStep(THROTTLE_STEPS[event]) end)
 
 -- Errors, whether or not the Goldwright panel is open.
 local events = CreateFrame("Frame")
@@ -218,6 +430,7 @@ end
 events:SetScript("OnEvent", function(_, event, a1, a2)
   if event == "AUCTION_HOUSE_SHOW_ERROR" then
     local name, text = GW.AuctionErrorName(a1)
+    GW.ScanStep("error " .. name)
     GW.RecordError(string.format("auction house error %s %s (%s) after %s", tostring(a1), name, text, trailText()))
   elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
     GW.RecordError("auction house dropped a request after " .. trailText())

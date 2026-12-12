@@ -16,6 +16,9 @@ GW.BUG_REPORT_MAX = 1900
 --- Newest errors in the report (each up to 300 characters, so the log still gets room).
 local ERRORS_IN_REPORT = 3
 local BAIT_IN_REPORT = 3 -- newest bait notes in the report
+local SLOW_IN_REPORT = 3 -- newest slow price checks and posts in the report
+local ASKED_IN_REPORT = 2 -- newest full scan requests in the report
+local SLOW_ROOM = 30 -- characters kept free for each of their headings
 --- Where to paste it.
 GW.BUG_REPORT_WHERE = string.format(
   L["#bug-reports on the Goldwright Discord (%s), or %s"],
@@ -146,6 +149,28 @@ function GW.BugReport()
     table.insert(errLines, 1, errors[i]:sub(1, 300))
   end
   head = head .. "Recent errors:" .. (#errLines > 0 and ("\n" .. table.concat(errLines, "\n")) or " none") .. "\n"
+  -- The last full scans Goldwright asked for (Diagnostics.lua, #108): the newest that fit, newest last.
+  local asked, askedLines = GoldwrightDB and GoldwrightDB.scanLog or {}, ""
+  for i = #asked, math.max(1, #asked - ASKED_IN_REPORT + 1), -1 do
+    local more = "\n" .. asked[i]:sub(1, 350) .. askedLines
+    if #head + #more + #tail + 2 * SLOW_ROOM > GW.BUG_REPORT_MAX then break end
+    askedLines = more
+  end
+  head = head
+    .. "Full scan requests:"
+    .. (askedLines ~= "" and askedLines or #asked > 0 and " " .. #asked or " none")
+    .. "\n"
+  -- Slow price checks and posts (Diagnostics.lua, #107): the newest that fit, newest last.
+  local slow, slowLines = GoldwrightDB and GoldwrightDB.slowLog or {}, ""
+  for i = #slow, math.max(1, #slow - SLOW_IN_REPORT + 1), -1 do
+    local more = "\n" .. slow[i]:sub(1, 300) .. slowLines
+    if #head + #more + #tail + SLOW_ROOM > GW.BUG_REPORT_MAX then break end
+    slowLines = more
+  end
+  head = head
+    .. "Slow auction house:"
+    .. (slowLines ~= "" and slowLines or #slow > 0 and " " .. #slow or " none")
+    .. "\n"
   -- The newest bait notes (Diagnostics.lua): the listings the bait rule judged, for tuning it.
   local bait = GW.BaitNoteLines and GW.BaitNoteLines(BAIT_IN_REPORT) or {}
   if #bait > 0 then head = head .. "Bait checks:\n" .. table.concat(bait, "\n") .. "\n" end

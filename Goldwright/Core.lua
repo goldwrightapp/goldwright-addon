@@ -109,6 +109,7 @@ GW.DEFAULTS = {
   -- Level up planner (Settings › Level up; used the next time you plan)
   levelRoute = "balanced", -- "cheapest", "balanced" or "fastest" (#66)
   levelVendor = true, -- take what vendors pay for what you make off the cost (#67)
+  levelTrainerOnly = false, -- plan only with recipes trainers teach, and known ones (#109)
   levelBadLuck = true, -- counts enough 49 times in 50; off: the average
   elvSkin = true, -- with ElvUI running, Goldwright's windows take its look (UI.Skin)
   look = "blizzard", -- Goldwright's own look: "blizzard" (flat, like the game's windows) or "dark" (Skin.lua)

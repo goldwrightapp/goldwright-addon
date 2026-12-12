@@ -686,8 +686,15 @@ local function cancelBuy()
   if b then GW.Purchase.Cancel(b) end
 end
 
---- Saves a Want typed into a list row (blank or 0 clears it). The buy plan depends on Want, so a
---- quote waiting for Confirm is dropped and the item is checked again (when the auction house is open).
+--- Whether the full Want of an entry was bought since the count last started over: its row offers
+--- Buy Again (goldwright-addon #105).
+---@param e GoldwrightShoppingEntry
+---@return boolean
+local function wantBought(e) return e.want ~= nil and (sv.bought[e] or 0) >= e.want end
+
+--- Saves a Want typed into a list row (blank or 0 clears it); a new Want counts what you buy from 0
+--- again (#105). The buy plan depends on Want, so a quote waiting for Confirm is dropped and the item
+--- is checked again (when the auction house is open).
 ---@param e GoldwrightShoppingEntry|nil
 ---@param text string|nil
 local function setWant(e, text)
@@ -696,6 +703,7 @@ local function setWant(e, text)
   n = n and n >= 1 and math.floor(n) or nil
   if n == e.want then return end
   e.want = n
+  sv.bought[e] = nil
   local b = myBuy()
   if b and b.entry == e then
     if b.confirming then return end
@@ -806,7 +814,8 @@ end
 
 --- The Buy / Confirm button of a commodity row. First click asks the auction house for the exact
 --- price of the planned units; a second click, once the price is known, confirms the purchase
---- (GW.Purchase). Refused in combat.
+--- (GW.Purchase). Refused in combat. With the full Want bought it is Buy Again: the count starts over
+--- and the item is checked again, which brings Buy back; nothing is bought (#105).
 ---@param e GoldwrightShoppingEntry
 local function buyClick(e)
   local res = sv.results[e]
@@ -833,7 +842,13 @@ local function buyClick(e)
     if p and render then render() end
     return
   end
-  if not (res and res.kind == "commodity" and res.plan.units > 0) then return end
+  if not (res and res.kind == "commodity") then return end
+  if res.plan.units == 0 and wantBought(e) then
+    sv.bought[e] = nil
+    GW.CheckEntry(e)
+    return
+  end
+  if res.plan.units == 0 then return end
   entryName(e)
   local p = GW.Purchase.Start({
     itemID = e.itemID,
@@ -1217,6 +1232,10 @@ local function renderList(list)
       elseif r and r.kind == "commodity" and r.plan.units > 0 and e.want then
         row.action:Show()
         row.action:SetText(string.format(L["Buy %d · %s"], r.plan.units, GW.Money(r.plan.total)))
+        row.action:SetEnabled(atAH and GW.Purchase.Current() == nil or false)
+      elseif r and r.kind == "commodity" and r.plan.available > 0 and wantBought(e) then
+        row.action:Show()
+        row.action:SetText(L["Buy Again"])
         row.action:SetEnabled(atAH and GW.Purchase.Current() == nil or false)
       elseif r and r.kind == "commodity" and r.plan.available > 0 then
         row.action:Show()

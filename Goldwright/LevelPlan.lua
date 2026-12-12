@@ -62,6 +62,8 @@ local FAST_SAME = 0.05
 -- Needing more than the auction house has listed (#68): the extra counts this many times its price
 -- while choosing the route (the price climbs through the listings, or there isn't enough).
 local OVER_LISTED = 2
+-- Recipes a plan names at a gap (#109); the rest are only counted.
+local GAP_OFFERS = 3
 
 --- Chance that one craft at `skill` gives a skill point: orange (below yellow) always; yellow to
 --- grey falls in a straight line; grey never (classic rule, to confirm in game).
@@ -111,6 +113,12 @@ end
 ---@field route string|nil "cheapest", "balanced" or "fastest" (#66; plans from before lack it)
 ---@field vendorBack number|nil copper vendors pay for what the steps make (#67)
 ---@field badLuck boolean|nil false when the counts are averages (Be ready for bad luck off)
+---@field trainerOnly boolean|nil planned with trainer recipes and known ones only (#109)
+---@field gapOffers table[]|nil at a gap, up to GAP_OFFERS recipes the plan left out that give points there,
+---  known prices first: { spell, to = skill they give points to, ignored = the player ignored it (else the
+---  trainer setting left it out), learn = { skill, cost, pattern } } (#109)
+---@field gapMore number|nil how many more of them there are
+---@field gapTo number|nil where the recipes the plan may use give points again, else the target
 
 --- Works out the route.
 ---@param o table { skillLine, skill, target (default 300), known = {[spell]=true}, price = fn(item) -> copper|nil,
@@ -121,7 +129,9 @@ end
 ---   route = "cheapest" (default), "balanced" or "fastest" (#66),
 ---   vendor = fn(item) -> copper a vendor pays for one (#67; default: not counted),
 ---   listed = fn(item) -> units listed at the auction house, nil = unknown or a vendor sells it (#68),
----   badLuck = false to plan average counts (default: enough 49 times in 50) }
+---   badLuck = false to plan average counts (default: enough 49 times in 50),
+---   ignored = {[spell]=true} recipes to leave out until known (#109),
+---   trainerOnly = true to leave out every recipe trainers don't teach, until known (#109) }
 ---@return GoldwrightLevelPlan plan
 function GW.LevelPlan(o)
   local line, target = o.skillLine, o.target or 300
@@ -185,8 +195,16 @@ function GW.LevelPlan(o)
   -- has a price (a vendor sells it or it's on the auction house; for a recipe no source lists, that
   -- price is what shows it can be had). Without a price they're a last resort (`fallback`), used
   -- only where nothing else gives points or has prices (Leatherworking past 250).
-  local function available(r, skill, fallback)
+  -- Recipes the player ignored, or the trainer setting leaves out, don't count until known (#109);
+  -- `anyway` counts them (what could continue the plan at a gap).
+  local function leftOut(r)
+    if known[r.spell] then return nil end
+    if o.trainerOnly and not r.trainer then return "setting" end
+    return o.ignored and o.ignored[r.spell] and "ignored" or nil
+  end
+  local function available(r, skill, fallback, anyway)
     if known[r.spell] or learned[r.spell] then return true end
+    if not anyway and leftOut(r) then return false end
     if not r.learn or r.learn > skill then return false end
     if r.trainer then return not r.unknown and (not r.specialization or specs[r.specialization] == true) end
     if patternCost(r) then return true end
@@ -412,6 +430,44 @@ function GW.LevelPlan(o)
     end
     skill = skill + 1
   end
+  -- At a gap: the recipes left out that would continue the plan, and where the others do again (#109).
+  local offers, more, gapTo = nil, nil, nil
+  if gap then
+    local all = {}
+    for _, r in ipairs(recipes) do
+      local why = leftOut(r)
+      if why and available(r, gap, true, true) and GW.SkillUpChance(r, gap) > 0 then
+        all[#all + 1] = {
+          spell = r.spell,
+          to = math.min(r.grey, 300),
+          ignored = why == "ignored" or nil,
+          learn = { skill = r.learn, cost = learnCost(r), pattern = not r.trainer or nil },
+        }
+      end
+    end
+    if #all > 0 then
+      table.sort(all, function(a, b)
+        local ca, cb = a.learn.cost, b.learn.cost
+        if (ca ~= nil) ~= (cb ~= nil) then return ca ~= nil end
+        if ca ~= cb then return ca < cb end
+        return a.spell < b.spell
+      end)
+      offers, more = {}, math.max(0, #all - GAP_OFFERS)
+      for k = 1, math.min(#all, GAP_OFFERS) do
+        offers[k] = all[k]
+      end
+      for s = gap + 1, target - 1 do
+        for _, r in ipairs(recipes) do
+          if available(r, s, true) and GW.SkillUpChance(r, s) > 0 then
+            gapTo = s
+            break
+          end
+        end
+        if gapTo then break end
+      end
+      gapTo = gapTo or target
+    end
+  end
   -- The steps below use what you have again from the start, in the same order, at real prices.
   choosing = false
   for item, n in pairs(owned) do
@@ -435,6 +491,10 @@ function GW.LevelPlan(o)
     route = route,
     vendorBack = 0,
     badLuck = z > 0,
+    trainerOnly = o.trainerOnly and true or nil,
+    gapOffers = offers,
+    gapMore = more,
+    gapTo = gapTo,
   }
   local maxSkill = o.maxSkill
   local ranks = GW.PROFESSION_RANKS_BY_LINE[line] or GW.PROFESSION_RANKS
@@ -694,12 +754,52 @@ function GW.LevelListed(item, side)
   return d and d[from] and d[from].units or nil
 end
 
+--- What the pattern (recipe item) teaching a recipe costs today: the cheaper of a vendor of the
+--- player's faction and the auction house (any item teaching it). nil = no item, or no price.
+---@param line number profession skill line
+---@param spell number
+---@param side? string house the Crafting panel prices at (default GW.CraftSide())
+---@return number|nil copper
+function GW.PatternPrice(line, spell, side)
+  local p = GW.RecipePattern(line, spell)
+  if not p then return nil end
+  local best = p[UnitFactionGroup and UnitFactionGroup("player") == "Horde" and "H" or "A"]
+  for _, item in ipairs(p.items) do
+    local ah = GW.MaterialPrice(item, side or GW.CraftSide())
+    if ah and (not best or ah < best) then best = ah end
+  end
+  return best
+end
+
+--- The recipes this character ignored in a profession's plans (#109):
+--- GoldwrightDB.levelIgnored["Name~Surname~Region:line"] = { [spell] = true }.
+---@param line number profession skill line
+---@return table<number, boolean> read only; change it with GW.SetLevelIgnored
+function GW.LevelIgnored(line)
+  local all = GoldwrightDB and GoldwrightDB.levelIgnored
+  return all and all[GW.CharacterKey() .. ":" .. line] or {}
+end
+
+--- Ignores a recipe in this character's plans, or stops ignoring it (#109).
+---@param line number profession skill line
+---@param spell number
+---@param on boolean
+function GW.SetLevelIgnored(line, spell, on)
+  local key = GW.CharacterKey() .. ":" .. line
+  GoldwrightDB.levelIgnored = GoldwrightDB.levelIgnored or {}
+  local all = GoldwrightDB.levelIgnored
+  all[key] = all[key] or {}
+  all[key][spell] = on and true or nil
+  if not next(all[key]) then all[key] = nil end
+end
+
 --- The plan for the open profession window, from today's prices at the house the Crafting panel
 --- prices at. nil when no profession window is open, the profession isn't in the table, or no
 --- source gives the skill (then the second result says "skill unknown").
 --- Calls only read-only client getters (C_TradeSkillUI.GetAllRecipeIDs, GetRecipeInfo;
 --- GW.ProfessionSkill's; IsPlayerSpell; UnitLevel; UnitFactionGroup; C_Item.GetItemCount, GetItemInfo).
---- The Settings › Level up choices apply: route (#66), vendor value (#67), bad luck.
+--- The Settings › Level up choices apply: route (#66), vendor value (#67), trainer recipes only
+--- (#109), bad luck; and the recipes the player ignored are left out (#109).
 ---@param target number|nil the skill to plan up to (default 300, #31)
 ---@return GoldwrightLevelPlan|nil plan with .skillSource = where the skill came from
 ---@return string|nil why "no window" or "skill unknown" when there's no plan
@@ -726,18 +826,6 @@ function GW.LevelPlanNow(target)
   end
   local side = GW.CraftSide()
   local function price(item) return (GW.MaterialPrice(item, side)) end
-  local faction = UnitFactionGroup and UnitFactionGroup("player") == "Horde" and "H" or "A"
-  local function patternPrice(spell)
-    -- The cheaper of a vendor of the player's faction and the auction house (any item teaching it).
-    local p = GW.RecipePattern(line, spell)
-    if not p then return nil end
-    local best = p[faction]
-    for _, item in ipairs(p.items) do
-      local ah = GW.MaterialPrice(item, side)
-      if ah and (not best or ah < best) then best = ah end
-    end
-    return best
-  end
   -- Bags and bank (as far as the client knows the bank), like the Level up tab's have column.
   local function have(item)
     if C_Item and C_Item.GetItemCount then return C_Item.GetItemCount(item, true) or 0 end
@@ -749,7 +837,9 @@ function GW.LevelPlanNow(target)
     listed = function(item) return GW.LevelListed(item, side) end,
     badLuck = GW.Opt("levelBadLuck") ~= false,
     have = have,
-    patternPrice = patternPrice,
+    patternPrice = function(spell) return GW.PatternPrice(line, spell, side) end,
+    ignored = GW.LevelIgnored(line),
+    trainerOnly = GW.Opt("levelTrainerOnly"),
     skillLine = line,
     skill = skill,
     target = target or 300,

@@ -404,6 +404,10 @@ local function buildCrafting()
   note(L["Cheapest: the least gold. Balanced: a little more gold to save many crafts. Fastest: the fewest crafts."], 20)
   check(L["Count what vendors pay for what you make"], "levelVendor")
   note(L["Takes the vendor price of what you craft off the cost. Auction house resale is never counted."])
+  check(L["Use trainer recipes only"], "levelTrainerOnly")
+  note(
+    L["Leaves out recipes trainers don't teach. Ones you know are still used. Where trainers teach nothing that helps, the route stops and names recipes that would continue it."]
+  )
   check(L["Be ready for bad luck"], "levelBadLuck")
   note(L["Counts are enough 49 times in 50. Off: the average, so you may run short about half the time."])
   note(L["Used the next time you click Re-plan or pick a target."], 20)
@@ -556,7 +560,10 @@ local function buildMain()
 
   button(L["Forget My Scans"], 20, 160, function()
     if GoldwrightDB then GoldwrightDB.searchLog = nil end
-    GoldwrightScans = { lastDataAt = GoldwrightScans and GoldwrightScans.lastDataAt } -- the server's 15 minutes still apply
+    local old = GoldwrightScans or {}
+    -- the server's 15 minutes still apply
+    GoldwrightScans =
+      { lastDataAt = old.lastDataAt, lastRequestAt = old.lastRequestAt, lastRequestBy = old.lastRequestBy }
     GW.ResetCache()
     GW.ApplyOptions()
     GW.Print(L["Your local search history is cleared."])
