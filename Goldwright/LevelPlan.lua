@@ -48,6 +48,28 @@ GW.PROFESSION_RANKS_BY_LINE = {
 --- stopping (smelting gives nothing from 140 to 155, nor past 185).
 GW.PROFESSION_GATHER = { [186] = true }
 
+--- Recipes with a long cooldown, by recipe spell id (seconds; nil = repeatable). A level-up route
+--- can't be built on them: Mooncloth is one every four days and a transmute one a day, but with
+--- prices alone they looked like the cheapest point at every skill (Tailoring from 240 picked
+--- Mooncloth all the way to 300). They are skipped as steps and as intermediates; their output can
+--- still be bought. (The build's SpellCooldowns data will replace this list when it carries it.)
+GW.RECIPE_COOLDOWNS = {
+  [11479] = 86400, -- Transmute: Iron to Gold
+  [11480] = 86400, -- Transmute: Mithril to Truesilver
+  [17187] = 86400, -- Transmute: Arcanite
+  [17559] = 86400, -- Transmute: Air to Fire
+  [17560] = 86400, -- Transmute: Fire to Earth
+  [17561] = 86400, -- Transmute: Earth to Water
+  [17562] = 86400, -- Transmute: Water to Air
+  [17563] = 86400, -- Transmute: Undeath to Water
+  [17564] = 86400, -- Transmute: Water to Undeath
+  [17565] = 86400, -- Transmute: Life to Earth
+  [17566] = 86400, -- Transmute: Earth to Life
+  [18560] = 4 * 24 * 60 * 60, -- Mooncloth
+  [25146] = 86400, -- Transmute: Elemental Fire
+  [1317279] = 86400, -- Transmute: Legionite
+}
+
 local MAX_DEPTH = 3 -- how deep intermediates are crafted (Light Leather -> Cured Light Hide -> ...)
 -- Yellow recipes don't give a point every time, so the average count runs short about half the
 -- time (2026-11-16: a player following a guide kept walking back across Stormwind for more).
@@ -121,6 +143,8 @@ end
 ---   route = "cheapest" (default), "balanced" or "fastest" (#66),
 ---   vendor = fn(item) -> copper a vendor pays for one (#67; default: not counted),
 ---   listed = fn(item) -> units listed at the auction house, nil = unknown or a vendor sells it (#68),
+---   cooldowns = table<number, number> recipes with a long cooldown, by spell id (default
+---   GW.RECIPE_COOLDOWNS; they can't carry a level-up route),
 ---   badLuck = false to plan average counts (default: enough 49 times in 50) }
 ---@return GoldwrightLevelPlan plan
 function GW.LevelPlan(o)
@@ -129,6 +153,7 @@ function GW.LevelPlan(o)
   local price = o.price or function() return nil end
   local route = (o.route == "balanced" or o.route == "fastest") and o.route or "cheapest"
   local z = o.badLuck == false and 0 or SAFE_Z
+  local cooldowns = o.cooldowns or GW.RECIPE_COOLDOWNS or {}
   -- What you already have (bags and bank) counts as free until the plan has used it up, so a recipe
   -- whose materials you own wins while they last (2026-11-16: 13 Wool Cloth in the bags while the
   -- plan sent the player to buy herbs). Read once per item, when the plan first looks at it.
@@ -143,7 +168,9 @@ function GW.LevelPlan(o)
   local recipes, makers, material = {}, {}, {}
   for _, spell in ipairs(o.spells or GW.RecipeSpells(line)) do
     local r = GW.RecipeInfo(line, spell)
-    if r then
+    -- A cooldown recipe can't be crafted often enough to carry a level-up route. Leaving it out of
+    -- `makers` too means a step that needs its output buys that instead of planning a wait.
+    if r and not cooldowns[r.spell] then
       recipes[#recipes + 1] = r
       if r.item and r.item > 0 then
         makers[r.item] = makers[r.item] or {}
