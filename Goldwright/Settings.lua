@@ -277,6 +277,11 @@ local function buildTooltip()
   table.insert(controls, function() stackNote:SetText(keyText(STACK_KEY, STACK_NOKEY)) end)
   check(L["Vendor comparison"], "ttVendor")
   check(
+    L["Sell Price for one item"],
+    "ttVendorPays",
+    L["On a stack, the game's Sell Price line also shows what a vendor pays for one."]
+  )
+  check(
     L["Vendor sells for"],
     "ttVendorSells",
     L["What a vendor asks for the item, when Goldwright knows one you can buy from. The expanded view names the vendors and where they are."]
@@ -581,10 +586,13 @@ local function buildMain()
   Y = Y - 40
 end
 
---- Builds a page on its first show, then sets its controls from the saved options.
+--- Builds a page on its first show, then sets its controls from the saved options. The page starts
+--- hidden: a new frame counts as shown, so the game's Show() would fire no OnShow when it swaps the
+--- page in for another add-on page, and it stayed blank (#123).
 ---@param page table frame
 ---@param builder function
 local function hookPage(page, builder)
+  page:Hide()
   page:SetScript("OnShow", function(self)
     if not self.built then
       self.built = true

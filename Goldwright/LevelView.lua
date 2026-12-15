@@ -8,7 +8,7 @@
 --- The plan is worked out when the tab first opens for a profession (or on Re-plan) and kept in
 --- GoldwrightDB.levelPlans per character and profession, so it doesn't change under the player after
 --- they've bought materials. Steps already done are dimmed, the current one is marked, and the have /
---- need column follows the bags (and bank, as far as the client knows it) and the skill: materials of
+--- need column follows the bags and the skill: materials of
 --- steps already done drop out (#101).
 ---
 --- A recipe the character doesn't know can be ignored from its step's details (#109): the plan is worked
@@ -49,8 +49,7 @@ local CARDS_TOP = -(6 + SUMMARY_H + 6)
 local STEP_W = 422 -- the route card
 local LIST_TOP = 30 -- rows start under the card's caption
 local STEP_AREA = 312 -- height the route rows can use
-local CRAFT_H, LINE_H, DETAIL_H = 36, 24, 76
-local IGNORE_H = 28 -- more for the details with Ignore This Recipe (#109)
+local CRAFT_H, LINE_H, DETAIL_H = 36, 24, 104
 local OFFER_W = STEP_W - 64 - 100 -- a gap offer's text, left of Use Again
 local IGNORED_ROWS, IGNORED_H = 6, 46
 local STEP_ROWS = math.floor(STEP_AREA / LINE_H) + 1 -- row frames: enough for a page of short rows
@@ -107,12 +106,12 @@ local function knowsNow(spell)
   return ok and type(info) == "table" and info.learned == true
 end
 
---- Bags and bank (as far as the client knows the bank), like the Sell tab reads its counts.
+--- How many of an item are in your bags (not the bank, #124), like the Sell tab reads its counts.
 ---@param item number
 ---@return number
 local function have(item)
-  if C_Item and C_Item.GetItemCount then return C_Item.GetItemCount(item, true) or 0 end
-  return GetItemCount and GetItemCount(item, true) or 0
+  if C_Item and C_Item.GetItemCount then return C_Item.GetItemCount(item, false) or 0 end
+  return GetItemCount and GetItemCount(item) or 0
 end
 
 --- Money, rounded to the copper.
@@ -395,15 +394,10 @@ local function baseHeight(s)
   return (s.kind == "craft" or s.kind == "offer" or (s.kind == "gap" and s.offers)) and CRAFT_H or LINE_H
 end
 
---- Height of a step's details: more with the Ignore button, for a recipe not known yet (#109).
----@param s table
----@return number
-local function detailHeight(s) return DETAIL_H + (knowsNow(s.spell) and 0 or IGNORE_H) end
-
 --- Height a route row takes, with its details when open.
 ---@param s table
 ---@return number
-local function rowHeight(s) return baseHeight(s) + (state.open == s and detailHeight(s) or 0) end
+local function rowHeight(s) return baseHeight(s) + (state.open == s and DETAIL_H or 0) end
 
 --- The furthest the route scrolls: the last rows fill the card.
 ---@param rows table[]
@@ -469,8 +463,6 @@ local function fillDetail(d, s)
     step[#step + 1] = string.format("%s %d / %d", itemName(rg[1]), have(rg[1]), rg[2] * safe)
   end
   d.step:SetText(table.concat(step, GW.SEP))
-  d:SetHeight(detailHeight(s))
-  d.ignore:SetShown(not knowsNow(s.spell))
 end
 
 --- Draws a recipe that would continue the plan at a gap (#109): how far it gives points, how to learn
@@ -578,12 +570,12 @@ local function renderSteps()
       drawRow(row, s, skill)
       row:Show()
       y = y + h
-      if state.open == s and y + detailHeight(s) <= STEP_AREA then
+      if state.open == s and y + DETAIL_H <= STEP_AREA then
         view.detail:ClearAllPoints()
         view.detail:SetPoint("TOPLEFT", view.routeList, "TOPLEFT", 0, -y)
         fillDetail(view.detail, s)
         view.detail:Show()
-        y = y + detailHeight(s)
+        y = y + DETAIL_H
       end
       i = i + 1
     else
@@ -696,8 +688,7 @@ local function renderShopping()
   view.unknown:SetText(unknown and L["Some prices are unknown; the total leaves them out."] or "")
 end
 
---- The ignored recipes of the open profession (#109), by name. One the character has learned since
---- leaves the list for good.
+--- The ignored recipes of the open profession (#109), by name.
 ---@return table[] list { spell, name, icon }
 local function ignoredList()
   local list = {}
@@ -705,12 +696,6 @@ local function ignoredList()
   for spell in pairs(GW.LevelIgnored(state.line)) do
     local name, icon = recipeInfo(spell)
     list[#list + 1] = { spell = spell, name = name, icon = icon }
-  end
-  for i = #list, 1, -1 do
-    if knowsNow(list[i].spell) then
-      GW.SetLevelIgnored(state.line, list[i].spell, false)
-      table.remove(list, i)
-    end
   end
   table.sort(list, function(a, b)
     if a.name ~= b.name then return a.name < b.name end
@@ -740,7 +725,9 @@ local function renderIgnored()
       local trainer = r and r.trainer
       row.icon:SetTexture(e.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
       row.name:SetText(e.name)
-      e.where = trainer and L["Learn at a trainer"]
+      local known = knowsNow(e.spell)
+      e.where = known and L["Known"]
+        or trainer and L["Learn at a trainer"]
         or string.format(L["Pattern · %s"], GW.PatternWhere(GW.RecipePattern(state.line, e.spell)))
       row.sub:SetText(e.where)
       local cost
@@ -749,13 +736,13 @@ local function renderIgnored()
       else
         cost = GW.PatternPrice(state.line, e.spell)
       end
-      row.cost:SetText(cost and money(cost) or L["price unknown"])
+      row.cost:SetText(known and "" or cost and money(cost) or L["price unknown"])
     end
   end
   view.ignoredNote:SetText(
     GW.Opt("levelTrainerOnly")
         and L["Use trainer recipes only is on in Settings: the plan also leaves out recipes trainers don't teach."]
-      or L["Only for this character. When you learn an ignored recipe, it leaves this list and the next Re-plan can use it."]
+      or L["Only for this character. An ignored recipe stays here until you click Use Again, even once you know it."]
   )
 end
 

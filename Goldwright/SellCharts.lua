@@ -1132,7 +1132,7 @@ local function drawTrades()
     end
   end
   local profit = boughtQty > 0 and soldQty > 0 and soldNet - soldQty * boughtMoney / boughtQty or nil
-  mw.big:SetText(profit and ((profit >= 0 and "+" or "−") .. GW.Money(math.abs(profit))) or "–")
+  mw.big:SetText(profit and ((profit >= 0 and "+" or GW.MINUS) .. GW.Money(math.abs(profit))) or "–")
   mw.words:SetText(
     (boughtQty + soldQty == 0) and string.format(L["No trades in the last %d days."], mw.days)
       or string.format(L["profit after the cut · bought %d · sold %d"], boughtQty, soldQty)

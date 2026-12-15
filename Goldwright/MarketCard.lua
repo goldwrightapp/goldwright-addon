@@ -111,14 +111,14 @@ function MC.Render()
     local x = s and s.sorted[i]
     if x then
       local note, color = ladderNote(s, i)
-      r.note = note
+      r.note, r.unit = note, x.price
       r.price:SetText(GW.Money(x.price, true))
       setColor(r.price, color)
       r.qty:SetText(GW.Number(x.qty))
       UI.SetBar(r.bar, x.qty / maxQty)
       r:Show()
     else
-      r.note = nil
+      r.note, r.unit = nil, nil
       r:Hide()
     end
   end
@@ -362,14 +362,15 @@ function MC.Key() return m.key end
 ---@param listener fun(what: string)|nil
 ---@param left number x of the card (right of the tab's list)
 ---@param height number card height
-function MC.Attach(view, listener, left, height)
+---@param onPick fun(price: number)|nil takes the price of a cheapest listing the player clicks (Sell, #121)
+function MC.Attach(view, listener, left, height, onPick)
   card:SetParent(view)
   card:ClearAllPoints()
   card:SetPoint("TOPLEFT", left, -6)
   card:SetPoint("TOPRIGHT", -6, -6)
   card:SetHeight(height)
   card:Show()
-  m.listener = listener
+  m.listener, m.onPick = listener, onPick
 end
 
 ---------------------------------------------------------------------------
@@ -485,13 +486,25 @@ function MC.Build(parent, holder, width, height)
     r.qty = UI.Text(r, "GameFontHighlightSmall", "muted", "RIGHT")
     r.qty:SetPoint("RIGHT", 0, 0)
     r.qty:SetWidth(38)
+    r.glow = r:CreateTexture(nil, "BACKGROUND")
+    r.glow:SetAllPoints()
+    r.glow:SetColorTexture(T.gold[1], T.gold[2], T.gold[3], 0.15)
+    r.glow:Hide()
     r:SetScript("OnEnter", function(self)
-      if not self.note then return end
+      r.glow:SetShown(m.onPick ~= nil)
+      if not (self.note or m.onPick) then return end
       GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      GameTooltip:SetText(self.note)
+      if self.note then GameTooltip:SetText(self.note) end
+      if m.onPick then GameTooltip:AddLine(L["Click: use this price"], 0.5, 0.8, 1) end
       GameTooltip:Show()
     end)
-    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    r:SetScript("OnLeave", function()
+      r.glow:Hide()
+      GameTooltip:Hide()
+    end)
+    r:SetScript("OnMouseUp", function(self, button)
+      if button == "LeftButton" and m.onPick and self.unit then m.onPick(self.unit) end
+    end)
     r:Hide()
     f.ladder[i] = r
   end

@@ -352,7 +352,7 @@ end
 function GW.SignedMoney(copper)
   local c = math.floor(copper + 0.5)
   if c > 0 then return "+" .. GW.Money(c) end
-  if c < 0 then return "−" .. GW.Money(-c) end
+  if c < 0 then return GW.MINUS .. GW.Money(-c) end
   return GW.Money(0)
 end
 

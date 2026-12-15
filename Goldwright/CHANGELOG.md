@@ -1,18 +1,20 @@
 # Goldwright changelog
 
-## 0.7.16
+## 0.7.17
 
 ### New
-- Ignore a recipe in your Level up route, and the plan works around it. ([#109](https://github.com/goldwrightapp/goldwright-addon/issues/109))
-- Added a Level up setting to use trainer recipes only. ([#109](https://github.com/goldwrightapp/goldwright-addon/issues/109))
+- Added a setting to show the price of one item on the tooltip's Sell Price line. ([#122](https://github.com/goldwrightapp/goldwright-addon/issues/122))
+- My Auctions shows how many items undercut you. ([#119](https://github.com/goldwrightapp/goldwright-addon/issues/119))
+- Alt-click an auction in My Auctions to open it on the Buy tab. ([#120](https://github.com/goldwrightapp/goldwright-addon/issues/120))
+- Click a listing on the Sell tab to use its price. ([#121](https://github.com/goldwrightapp/goldwright-addon/issues/121))
+- Ignore This Recipe in Level up now works for recipes you already know. ([#116](https://github.com/goldwrightapp/goldwright-addon/issues/116))
 
 ### Improved
-- The Scan tab now counts down after a full scan that didn't finish, whichever add-on started it. ([#114](https://github.com/goldwrightapp/goldwright-addon/issues/114))
-- Removed the "scan anyway" link from the Scan tab. ([#112](https://github.com/goldwrightapp/goldwright-addon/issues/112))
-- Bug reports now show slow auction house answers and what happened to your full scans. ([#107](https://github.com/goldwrightapp/goldwright-addon/issues/107), [#108](https://github.com/goldwrightapp/goldwright-addon/issues/108))
+- Sold auctions in My Auctions now say their price is the total. ([#117](https://github.com/goldwrightapp/goldwright-addon/issues/117))
+- Level up now counts only the materials in your bags. ([#124](https://github.com/goldwrightapp/goldwright-addon/issues/124))
 
 ### Bug Fixes
-- Fixed full scans missing some listings of gear with random suffixes. ([#111](https://github.com/goldwrightapp/goldwright-addon/issues/111))
-- Fixed listings at the normal price being skipped as likely bait. ([#113](https://github.com/goldwrightapp/goldwright-addon/issues/113))
-- Fixed a disconnect when posting an item from more than 50 bag slots. ([#106](https://github.com/goldwrightapp/goldwright-addon/issues/106))
-- Fixed shopping list items that couldn't be bought again after buying all you wanted. ([#105](https://github.com/goldwrightapp/goldwright-addon/issues/105))
+- Fixed auctions still for sale disappearing from My Auctions. ([#115](https://github.com/goldwrightapp/goldwright-addon/issues/115))
+- Fixed the Level up shopping list leaving you short of materials you already own. ([#124](https://github.com/goldwrightapp/goldwright-addon/issues/124))
+- Fixed settings pages staying blank when you open them. ([#123](https://github.com/goldwrightapp/goldwright-addon/issues/123))
+- Fixed the minus sign showing as an empty box on Russian clients. ([#118](https://github.com/goldwrightapp/goldwright-addon/issues/118))

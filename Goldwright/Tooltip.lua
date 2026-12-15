@@ -326,6 +326,34 @@ local function disenchantMaterialsLine(tt, de)
   addLine(tt, text, nil, true)
 end
 
+--- Adds the price of one to the game's own Sell Price line on a stack, "Sell Price: 2s (10c each)",
+--- when its setting is on (#122). Leaves the line alone when it is for one item, or isn't the plain
+--- "Sell Price: ..." text the game writes (another add-on changed it).
+---@param tt table tooltip
+---@param tipData table|nil tooltip data from TooltipDataProcessor
+---@param m GoldwrightTooltipModel
+---@return boolean added
+local function sellPriceEach(tt, tipData, m)
+  local vendor = m.info and m.info.vendor or 0
+  local kind = Enum and Enum.TooltipDataLineType and Enum.TooltipDataLineType.SellPrice
+  if not (GW.Opt("ttVendorPays") and vendor > 0 and kind and SELL_PRICE and tt.NumLines) then return false end
+  local stacked = false
+  for _, line in ipairs(tipData and tipData.lines or {}) do
+    if line.type == kind and (line.price or 0) > vendor and (line.maxPrice or 0) < 1 then stacked = true end
+  end
+  if not stacked then return false end
+  local start = SELL_PRICE .. ": "
+  for i = tt:NumLines(), 1, -1 do
+    local line = _G[tt:GetName() .. "TextLeft" .. i]
+    local text = line and line:GetText()
+    if text and text:sub(1, #start) == start then
+      line:SetText(text .. " (" .. string.format(L["%s each"], GW.Money(vendor)) .. ")")
+      return true
+    end
+  end
+  return false
+end
+
 --- Where an item can be bought from a vendor, when the "Vendor sells for" setting is on (#96).
 ---@param m GoldwrightTooltipModel
 ---@return GoldwrightVendorStock|nil
@@ -647,10 +675,11 @@ local function addTooltipLines(tt, link, itemID, tipData, product)
   local seenName = link and not product and link:match("%[(.-)%]")
   if seenName and GW.ItemNames and (GW.LinkVariant(link) or "") == "" then GW.ItemNames.Note(itemID, seenName) end
   local h = GW.House()
+  local eachShown = sellPriceEach(tt, tipData, m)
   -- soulbound and other items that can't be sold at the auction house: the vendor line only
   if notTradeable(tt, tipData, m, product) then
     local vendor = m.info and m.info.vendor or 0
-    local vendorShown = vendor > 0 and GW.Opt("ttVendor")
+    local vendorShown = vendor > 0 and GW.Opt("ttVendor") and not eachShown -- not twice (#122)
     if vendorShown then
       addPair(tt, L["Goldwright: vendor pays"], string.format(L["%s each"], GW.Money(vendor)), GREY)
     end

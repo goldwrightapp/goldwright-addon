@@ -130,7 +130,7 @@ end
 ---   vendor = fn(item) -> copper a vendor pays for one (#67; default: not counted),
 ---   listed = fn(item) -> units listed at the auction house, nil = unknown or a vendor sells it (#68),
 ---   badLuck = false to plan average counts (default: enough 49 times in 50),
----   ignored = {[spell]=true} recipes to leave out until known (#109),
+---   ignored = {[spell]=true} recipes to leave out, known or not (#109, #116),
 ---   trainerOnly = true to leave out every recipe trainers don't teach, until known (#109) }
 ---@return GoldwrightLevelPlan plan
 function GW.LevelPlan(o)
@@ -139,7 +139,7 @@ function GW.LevelPlan(o)
   local price = o.price or function() return nil end
   local route = (o.route == "balanced" or o.route == "fastest") and o.route or "cheapest"
   local z = o.badLuck == false and 0 or SAFE_Z
-  -- What you already have (bags and bank) counts as free until the plan has used it up, so a recipe
+  -- What you already have (in your bags) counts as free until the plan has used it up, so a recipe
   -- whose materials you own wins while they last (2026-11-16: 13 Wool Cloth in the bags while the
   -- plan sent the player to buy herbs). Read once per item, when the plan first looks at it.
   local owned, stock = {}, {} -- item -> count at the start / still unused
@@ -195,16 +195,15 @@ function GW.LevelPlan(o)
   -- has a price (a vendor sells it or it's on the auction house; for a recipe no source lists, that
   -- price is what shows it can be had). Without a price they're a last resort (`fallback`), used
   -- only where nothing else gives points or has prices (Leatherworking past 250).
-  -- Recipes the player ignored, or the trainer setting leaves out, don't count until known (#109);
-  -- `anyway` counts them (what could continue the plan at a gap).
+  -- Recipes the player ignored don't count, known or not (#116); ones the trainer setting leaves out
+  -- don't count until known (#109). `anyway` counts them (what could continue the plan at a gap).
   local function leftOut(r)
-    if known[r.spell] then return nil end
-    if o.trainerOnly and not r.trainer then return "setting" end
+    if o.trainerOnly and not r.trainer and not known[r.spell] then return "setting" end
     return o.ignored and o.ignored[r.spell] and "ignored" or nil
   end
   local function available(r, skill, fallback, anyway)
-    if known[r.spell] or learned[r.spell] then return true end
     if not anyway and leftOut(r) then return false end
+    if known[r.spell] or learned[r.spell] then return true end
     if not r.learn or r.learn > skill then return false end
     if r.trainer then return not r.unknown and (not r.specialization or specs[r.specialization] == true) end
     if patternCost(r) then return true end
@@ -441,7 +440,7 @@ function GW.LevelPlan(o)
           spell = r.spell,
           to = math.min(r.grey, 300),
           ignored = why == "ignored" or nil,
-          learn = { skill = r.learn, cost = learnCost(r), pattern = not r.trainer or nil },
+          learn = { skill = r.learn, cost = known[r.spell] and 0 or learnCost(r), pattern = not r.trainer or nil },
         }
       end
     end
@@ -610,25 +609,35 @@ function GW.LevelPlan(o)
     end
   end
   -- What to buy: enough 49 times in 50. Steps that share a material share the extra, so luck on
-  -- one evens out against another; spares sell back for about what they cost. Not for what you
-  -- own enough of on average: the plan only uses it because it's yours, and if it runs out the
-  -- next step simply starts a point or two earlier, so buying more of it would defeat the point.
+  -- one evens out against another; spares sell back for about what they cost. Not for steps made
+  -- only from what you own enough of on average: the plan only uses them because it's all yours, and
+  -- if it runs out the next step simply starts a point or two earlier, so buying more of it would
+  -- defeat the point. Such a step has as many crafts as that covers, nothing extra to be ready for.
+  -- A step you buy anything for gets the extra of all its materials, yours too (#124: the list said
+  -- 59 / 59 Rough Stone where it asked for 67 with none in the bags).
   plan.averageMaterials = average
-  local mine = {}
-  for item, n in pairs(average) do
+  local mine, withBought = {}, {}
+  for item in pairs(average) do
     mine[item] = (owned[item] or 0) >= exact[item] - 1e-9
-    local safe = math.max(n, math.ceil(n + z * math.sqrt(spread[item]) - 1e-9))
-    plan.materials[item] = mine[item] and math.min(safe, owned[item]) or safe
-    -- A missing price matters only for what you'll have to buy.
-    if not price(item) and plan.materials[item] > (owned[item] or 0) then plan.unknownPrices[item] = true end
   end
-  -- A step made only from what you own: as many crafts as that covers, nothing extra to be ready for.
   for step, mats in pairs(stepMats) do
     local all = next(mats) ~= nil
     for item in pairs(mats) do
       all = all and mine[item]
     end
-    if all then step.safe = step.crafts end
+    if all then
+      step.safe = step.crafts
+    else
+      for item in pairs(mats) do
+        withBought[item] = true
+      end
+    end
+  end
+  for item, n in pairs(average) do
+    local safe = math.max(n, math.ceil(n + z * math.sqrt(spread[item]) - 1e-9))
+    plan.materials[item] = mine[item] and not withBought[item] and math.min(safe, owned[item]) or safe
+    -- A missing price matters only for what you'll have to buy.
+    if not price(item) and plan.materials[item] > (owned[item] or 0) then plan.unknownPrices[item] = true end
   end
   return plan
 end
@@ -664,7 +673,7 @@ end
 --- less what vendors pay for what the plan makes). With the skill now, materials of steps already
 --- done drop out (#101): crafting uses them up, so counting them would ask to buy them again.
 ---@param plan GoldwrightLevelPlan
----@param have fun(item: number): number count in bags (and bank)
+---@param have fun(item: number): number count in your bags
 ---@param price fun(item: number): number|nil copper per unit
 ---@param listed? fun(item: number): number|nil units listed at the auction house (nil = unknown or vendor goods)
 ---@param skill? number the profession's skill now (nil: the whole plan)
@@ -826,10 +835,10 @@ function GW.LevelPlanNow(target)
   end
   local side = GW.CraftSide()
   local function price(item) return (GW.MaterialPrice(item, side)) end
-  -- Bags and bank (as far as the client knows the bank), like the Level up tab's have column.
+  -- Bags only, like the Level up tab's have column (#124).
   local function have(item)
-    if C_Item and C_Item.GetItemCount then return C_Item.GetItemCount(item, true) or 0 end
-    return GetItemCount and GetItemCount(item, true) or 0
+    if C_Item and C_Item.GetItemCount then return C_Item.GetItemCount(item, false) or 0 end
+    return GetItemCount and GetItemCount(item) or 0
   end
   local plan = GW.LevelPlan({
     route = GW.Opt("levelRoute"),

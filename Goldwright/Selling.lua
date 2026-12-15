@@ -129,6 +129,8 @@ end
 ---@return string status "lowest" or "undercut"
 ---@return number|nil now the cheapest other real price
 ---@return number|nil bait price of bait listings under yours that were ignored
+---@return number|nil count units of others under your price, bait left out (undercut only, #119)
+---@return number|nil buyout units to buy to be the lowest again: those and the bait (undercut only, #120)
 function GW.AuctionStatus(myUnit, listings, recent)
   local others = {}
   for _, x in ipairs(listings or {}) do
@@ -139,7 +141,15 @@ function GW.AuctionStatus(myUnit, listings, recent)
   local s = #others > 0 and GW.MarketStats(others, recent)
   if not s then return "lowest", nil, nil end
   local now = s.sorted[s.firstRealIndex].price
-  if now < myUnit then return "undercut", now, nil end
+  if now < myUnit then
+    local count, buyout = 0, 0
+    for i, x in ipairs(s.sorted) do
+      if x.price >= myUnit then break end
+      buyout = buyout + x.qty
+      if i >= s.firstRealIndex then count = count + x.qty end
+    end
+    return "undercut", now, nil, count, buyout
+  end
   local bait = s.baitUnits > 0 and s.baitPrice < myUnit and s.baitPrice or nil
   return "lowest", now, bait
 end

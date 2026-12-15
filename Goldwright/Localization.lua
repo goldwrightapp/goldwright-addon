@@ -20,7 +20,8 @@ if GW.LOCALE == "enGB" then GW.LOCALE = "enUS" end
 --- what to show in their place (goldwright-addon #82). Checked in game with /gwdev glyphs.
 local GLYPH_FIXES = {
   -- the Russian game font has no middle dot "·" (seen in players' screenshots, 2026-12-02)
-  ruRU = { ["\194\183"] = "-" },
+  -- nor the minus sign "−" (2026-12-07, #118)
+  ruRU = { ["\194\183"] = "-", ["\226\136\146"] = "-" },
 }
 local glyphFixes = GLYPH_FIXES[GW.LOCALE]
 
@@ -39,6 +40,9 @@ end
 --- table.concat(parts, GW.SEP).
 GW.DOT = GW.Glyphs("\194\183")
 GW.SEP = " " .. GW.DOT .. " "
+
+--- The minus sign in front of an amount: "−4c".
+GW.MINUS = GW.Glyphs("\226\136\146")
 
 --- Translated text by English text; unknown keys return the English text itself.
 GW.L = setmetatable({}, {

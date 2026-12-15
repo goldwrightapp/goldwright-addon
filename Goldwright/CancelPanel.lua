@@ -26,6 +26,7 @@ local view
 ---@field link string? item link, for the tooltip
 ---@field qty number quantity in the auction
 ---@field unit number? buyout per unit; nil for bid-only auctions
+---@field total number? sold auctions: what the whole auction sold for, before the house's cut (#117)
 ---@field bidOnly boolean no buyout
 ---@field sold boolean sold, money on its way by mail
 ---@field isCommodity boolean?
@@ -34,6 +35,8 @@ local view
 ---@field cancelAt number? GetTime() when the cancel was sent
 ---@field status string "undercut", "lowest", "sold", "bid", "unknown", "checking" or "unchecked"
 ---@field now number? cheapest real price of other sellers
+---@field count number? undercut: units of other sellers under your price (#119)
+---@field buyout number? undercut: units to buy to be the lowest again (#120)
 ---@field bait number? cheaper bait price that was ignored
 
 --- One item waiting for (or running) its check search.
@@ -51,7 +54,7 @@ local view
 ---@field queue CancelCheck[] items still to check
 ---@field checked number checks finished in this round
 ---@field total number checks in this round
----@field cancelled table<number, boolean> auction ids cancelled since login or /reload (kept out of the list)
+---@field cancelled table<number, number> auction id -> GetTime() of its cancel; kept out of the list for HIDE_FOR
 ---@field current CancelCheck? the check whose search is running
 ---@field token table? identifies the running check, so its timeout can tell it is still current
 ---@field waiting boolean? waiting for the search throttle
@@ -61,6 +64,18 @@ local view
 ---@field lastCancel CancelRow? the auction we last asked to cancel
 ---@field repost CancelRow? the last cancelled auction, for "Repost in Sell"
 local cv = { list = {}, offset = 0, results = {}, queue = {}, checked = 0, total = 0, cancelled = {} }
+--- When each auction was last asked to be cancelled, here or in the game's own window: id -> GetTime().
+---@type table<number, number>
+local asked = {}
+local ASKED_FOR = 30 -- seconds an answer to a cancel can take
+-- Seconds a cancelled auction stays out of the list: the game's next refresh can still have it. One that is
+-- in the list after that is still for sale.
+local HIDE_FOR = 30
+if hooksecurefunc and C_AuctionHouse and C_AuctionHouse.CancelAuction then
+  hooksecurefunc(C_AuctionHouse, "CancelAuction", function(id)
+    if id then asked[id] = GetTime() end
+  end)
+end
 local STALE = 300 -- seconds before a check counts as old when you come back to the tab
 
 --- Shows a short message at the bottom of the tab.
@@ -85,21 +100,31 @@ end
 ---@return string|nil
 local function nonEmpty(s) return type(s) == "string" and s ~= "" and s or nil end
 
+--- Whether an auction was cancelled a moment ago.
+---@param id number
+---@return boolean
+local function justCancelled(id)
+  local at = cv.cancelled[id]
+  return at ~= nil and GetTime() - at < HIDE_FOR
+end
+
 --- Reads the owned auctions the client has (after QueryOwnedAuctions) into cv.list (CXL-1).
 local function readOwned()
   local list = {}
   local n = C_AuctionHouse.GetNumOwnedAuctions and C_AuctionHouse.GetNumOwnedAuctions() or 0
   for i = 1, n do
     local a = C_AuctionHouse.GetOwnedAuctionInfo(i)
-    if a and a.auctionID and a.itemKey and not cv.cancelled[a.auctionID] then
+    local sold = a and Enum and Enum.AuctionStatus and a.status == Enum.AuctionStatus.Sold
+    -- the sold part of a listing has the listing's id: it stays when the rest was cancelled (#115)
+    if a and a.auctionID and a.itemKey and (sold or not justCancelled(a.auctionID)) then
       local key = a.itemKey
       local info = C_AuctionHouse.GetItemKeyInfo and C_AuctionHouse.GetItemKeyInfo(key)
       local isCommodity = info and info.isCommodity
       local qty = a.quantity or 1
-      -- buyoutAmount: per unit for commodities, per auction for items (logged so we can verify in game)
+      -- buyoutAmount: per unit for commodities, per auction for items; once sold, the whole amount for
+      -- both (seen in game 2026-12-13: 10 sold at 1999 each = 19990)
       local unit = a.buyoutAmount
-        and (isCommodity and a.buyoutAmount or math.floor(a.buyoutAmount / math.max(1, qty) + 0.5))
-      local sold = Enum and Enum.AuctionStatus and a.status == Enum.AuctionStatus.Sold
+        and (isCommodity and not sold and a.buyoutAmount or math.floor(a.buyoutAmount / math.max(1, qty) + 0.5))
       list[#list + 1] = {
         id = a.auctionID,
         itemKey = key,
@@ -117,6 +142,7 @@ local function readOwned()
         link = a.itemLink,
         qty = qty,
         unit = unit,
+        total = sold and a.buyoutAmount or nil,
         bidOnly = not a.buyoutAmount,
         sold = sold,
         isCommodity = isCommodity,
@@ -138,10 +164,10 @@ local function readOwned()
   -- keep the cancelling flag across re-reads
   local old = {}
   for _, r in ipairs(cv.list) do
-    old[r.id] = r
+    if not r.sold then old[r.id] = r end
   end
   for _, r in ipairs(list) do
-    local o = old[r.id]
+    local o = not r.sold and old[r.id]
     if o and o.cancelling then
       r.cancelling, r.cancelAt = o.cancelling, o.cancelAt
     end
@@ -155,7 +181,7 @@ local function computeStatuses()
   local counts = { undercut = 0, lowest = 0, unchecked = 0 }
   for _, r in ipairs(cv.list) do
     local res = cv.results[r.keyStr]
-    r.now, r.bait = nil, nil
+    r.now, r.bait, r.count, r.buyout = nil, nil, nil, nil
     if r.sold then
       r.status = "sold"
     elseif r.bidOnly then
@@ -164,7 +190,8 @@ local function computeStatuses()
       r.status = "unknown"
     elseif res then
       local side = GW.AuctionSide and GW.AuctionSide() or GW.House().side
-      r.status, r.now, r.bait = GW.AuctionStatus(r.unit, res.listings, GW.RecentPrice(r.itemID, side))
+      r.status, r.now, r.bait, r.count, r.buyout =
+        GW.AuctionStatus(r.unit, res.listings, GW.RecentPrice(r.itemID, side))
     elseif cv.current and cv.current.keyStr == r.keyStr then
       r.status = "checking"
     else
@@ -207,11 +234,14 @@ local function render()
       row.icon:SetTexture(r.icon)
       row.name:SetText(r.name .. "  |cff9a9aa2×" .. r.qty .. "|r")
       setColor(row.name, qualityColor(r.quality))
-      row.price:SetText(r.unit and GW.Money(r.unit) or L["bid"])
+      local price = r.unit and GW.Money(r.total or r.unit) or L["bid"]
+      if r.total and r.qty > 1 then price = string.format(L["%s |cff9a9aa2total|r"], price) end
+      row.price:SetText(price)
       row.time:SetText(r.timeLeft)
       local text, color
       if r.status == "undercut" then
-        text, color = string.format(L["Undercut · now %s"], GW.Money(r.now)), GW.SIGNAL_ORANGE
+        text = string.format(L["Undercut · now %s (%s)"], GW.Money(r.now), GW.Number(r.count))
+        color = GW.SIGNAL_ORANGE
       elseif r.status == "lowest" then
         text, color =
           r.bait and string.format(L["Lowest real · bait at %s ignored"], GW.Money(r.bait)) or L["Lowest"],
@@ -380,6 +410,20 @@ end
 -- cancelling (CXL-4..7)
 ---------------------------------------------------------------------------
 
+--- Stops waiting for the answer to a cancel. Looks the auction up by id: a list refresh makes new rows.
+---@param id number
+---@param sentAt number when that cancel was sent
+---@return boolean stopped false when it isn't waiting any more
+local function stopWaiting(id, sentAt)
+  for _, x in ipairs(cv.list) do
+    if x.id == id and x.cancelling and x.cancelAt == sentAt then
+      x.cancelling = nil
+      return true
+    end
+  end
+  return false
+end
+
 --- Cancels one auction, after checking combat, whether it can be cancelled and the cancel cost.
 ---@param r CancelRow?
 local function cancelRow(r)
@@ -392,15 +436,15 @@ local function cancelRow(r)
   if cost > (GetMoney and GetMoney() or 0) then
     return toast(string.format(L["Cancelling costs %s: not enough money."], GW.Money(cost)), GW.SIGNAL_ORANGE)
   end
-  r.cancelling, r.cancelAt = true, GetTime()
+  local sentAt = GetTime()
+  r.cancelling, r.cancelAt = true, sentAt
   cv.lastCancel = r
   C_AuctionHouse.CancelAuction(r.id)
   GW.Log("cancel sent: %s x%d (auction %s, cost %d)", r.name, r.qty, tostring(r.id), cost)
   toast(string.format(L["Cancelling %s…"], r.name), GREY)
   render()
   C_Timer.After(CANCEL_TIMEOUT, function()
-    if r.cancelling and r.cancelAt and GetTime() - r.cancelAt >= CANCEL_TIMEOUT - 0.1 then
-      r.cancelling = nil
+    if stopWaiting(r.id, sentAt) then
       toast(
         string.format(L["No answer from the auction house for %s. Refresh to see if it was cancelled."], r.name),
         GW.SIGNAL_ORANGE
@@ -410,24 +454,40 @@ local function cancelRow(r)
   end)
 end
 
---- AUCTION_CANCELED: removes the auction from the list and offers "Repost in Sell".
---- The id the event carries didn't match the row's in game (2026-11-10), so this falls back to the
---- auction we just asked to cancel. Cancelled ids stay out of the list even if the game's next refresh
---- still has them.
+--- The auction an AUCTION_CANCELED event is about, when it was really cancelled (#115). The game sends
+--- the same event when part of a listing sells, so it counts only for an auction someone asked to cancel,
+--- here or in the game's window. Answers are matched by auction id: with two cancels on their way, one
+--- can fail. Only an id that fits no auction (seen once, 2026-11-10) is taken as the answer to the one
+--- cancel that is waiting.
+---@param auctionID any the event's argument
+---@return CancelRow|nil row
+local function cancelledRow(auctionID)
+  local waiting, count = nil, 0
+  for _, x in ipairs(cv.list) do
+    if not x.sold then
+      if x.id == auctionID then return asked[auctionID] and GetTime() - asked[auctionID] < ASKED_FOR and x or nil end
+      if x.cancelling then
+        waiting, count = x, count + 1
+      end
+    end
+  end
+  return count == 1 and not justCancelled(auctionID) and waiting or nil
+end
+
+--- AUCTION_CANCELED: removes a cancelled auction from the list and offers "Repost in Sell". Cancelled ids
+--- stay out of the list even if the game's next refresh still has them.
 ---@param auctionID any the event's argument
 local function onCancelled(auctionID)
-  local mine = cv.lastCancel and cv.lastCancel.cancelling and cv.lastCancel or nil
-  GW.Log("AUCTION_CANCELED arg=%s (%s), ours=%s", tostring(auctionID), type(auctionID), tostring(mine and mine.id))
-  local r
+  local r = cancelledRow(auctionID)
+  GW.Log("AUCTION_CANCELED arg=%s (%s), cancelled=%s", tostring(auctionID), type(auctionID), tostring(r and r.id))
+  if not r then return end
   for i, x in ipairs(cv.list) do
-    if x.id == auctionID or (mine and (x == mine or x.id == mine.id)) then
-      r = table.remove(cv.list, i)
+    if x == r then
+      table.remove(cv.list, i)
       break
     end
   end
-  r = r or mine
-  if not r then return end
-  cv.cancelled[r.id] = true
+  cv.cancelled[r.id] = GetTime()
   r.cancelling = nil
   cv.repost = r
   toast(string.format(L["Cancelled %d × %s. It comes back by mail."], r.qty, r.name), GW.SIGNAL_BLUE)
@@ -469,7 +529,7 @@ local function build(parent)
 
   local cols = {
     { L["Item"], 12 },
-    { L["Your price"], 380 },
+    { L["Your price"], 350 },
     { L["Time left"], 500 },
     { L["Status"], 600 },
     { L["Action"], 832 },
@@ -502,10 +562,12 @@ local function build(parent)
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
     row.name = fs(row, "GameFontHighlight", "LEFT")
     row.name:SetPoint("LEFT", 34, 0)
-    row.name:SetWidth(330)
+    row.name:SetWidth(300)
     row.name:SetWordWrap(false)
     row.price = fs(row, "GameFontHighlight", "LEFT")
-    row.price:SetPoint("LEFT", 374, 0)
+    row.price:SetPoint("LEFT", 344, 0)
+    row.price:SetWidth(146)
+    row.price:SetWordWrap(false)
     row.time = fs(row, "GameFontHighlightSmall", "LEFT")
     row.time:SetPoint("LEFT", 494, 0)
     row.status = fs(row, "GameFontHighlightSmall", "LEFT")
@@ -523,9 +585,23 @@ local function build(parent)
       if not (self.r and self.r.link) then return end
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       GameTooltip:SetHyperlink(self.r.link)
+      if self.r.total then
+        GameTooltip:AddLine(L["Before the auction house's cut. The mail brings a little less."], 1, 1, 1, true)
+      end
+      GameTooltip:AddLine(L["Alt-click: open on the Buy tab"], 0.5, 0.8, 1)
       GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    -- Alt+click opens the item on the Buy tab, like in a shopping list (#103); undercut: with what it
+    -- takes to be the lowest again as the quantity (#120)
+    row:SetScript("OnMouseUp", function(self, button)
+      local r = self.r
+      if button ~= "LeftButton" or not IsAltKeyDown() or IsShiftKeyDown() or IsControlKeyDown() then return end
+      if not (r and GW.OpenTab and GW.BuyView) then return end
+      GameTooltip:Hide()
+      GW.OpenTab("buy")
+      GW.BuyView.LookUp(r.itemID, r.link, r.buyout)
+    end)
     view.rows[i] = row
   end
 
@@ -596,8 +672,12 @@ function GW.CancelView.OnEvent(event, arg1, arg2)
     if k and type(arg1) == "table" and arg1.itemID == k.itemKey.itemID then readFor(k, false, event) end
   elseif event == "UI_ERROR_MESSAGE" then
     local r = cv.lastCancel
-    if r and r.cancelling and GetTime() - (r.cancelAt or 0) < CANCEL_TIMEOUT and GW.IsAuctionError(arg1, arg2) then
-      r.cancelling = nil
+    if
+      r
+      and GetTime() - (r.cancelAt or 0) < CANCEL_TIMEOUT
+      and GW.IsAuctionError(arg1, arg2)
+      and stopWaiting(r.id, r.cancelAt)
+    then
       toast(arg2, GW.SIGNAL_ORANGE)
       render()
     end

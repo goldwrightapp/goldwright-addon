@@ -826,6 +826,14 @@ local function chooseStrategy(key, reason)
   recalc()
 end
 
+--- Uses the price of a listing the player clicked under "Cheapest listings" (#121), exactly.
+---@param price number copper each
+local function pickPrice(price)
+  if not state.sel then return end
+  setOwnPrice(price)
+  recalc()
+end
+
 --- Works out the prices and picks the default strategy: Fast, unless selling fast would net less
 --- than a vendor pays or be more than 15% under the market price (then Patient).
 local function applyDefaultStrategy()
@@ -1217,7 +1225,7 @@ local function showTab(key)
   if views[key] then views[key].Show(panel.inset) end
   renderStatus()
   if key == "sell" then
-    GW.MarketCard.Attach(panel.sellView, onMarket, BAGS_W + 14, MARKET_H)
+    GW.MarketCard.Attach(panel.sellView, onMarket, BAGS_W + 14, MARKET_H, pickPrice)
     scanBags()
     renderBags()
     if state.sel then
@@ -1699,7 +1707,7 @@ local function createPanel()
   buildBags(view)
   -- the market card (MarketCard.lua), shared with the Buy tab: whichever tab is shown attaches it
   GW.MarketCard.Build(view, panel, GW.MarketCard.WIDTH, MARKET_H)
-  GW.MarketCard.Attach(view, onMarket, BAGS_W + 14, MARKET_H)
+  GW.MarketCard.Attach(view, onMarket, BAGS_W + 14, MARKET_H, pickPrice)
   GW.MarketCard.Clear(L["Choose an item on the left to see its market and price it."])
   local listing = UI.Card(view)
   listing:SetPoint("TOPLEFT", BAGS_W + 14, -(6 + MARKET_H + 8))

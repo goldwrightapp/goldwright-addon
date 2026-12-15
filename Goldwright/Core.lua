@@ -78,6 +78,7 @@ GW.DEFAULTS = {
   ttBetter = true, -- "another house pays more" hints: tooltip, Sell tab bag tags, Crafting panel
   ttVendor = true,
   ttDisenchant = true, -- "Disenchant value" on gear (Tooltip.lua, #85)
+  ttVendorPays = false, -- on a stack, the game's Sell Price line also says the price of one (#122)
   ttVendorSells = false, -- "Vendor sells for" and, expanded, who sells it where (Tooltip.lua, #96)
   ttNoData = false, -- "No auction data yet" line for items we know nothing about
   ttSales = true, -- "You sold 34 · last 4s 90c each" (expanded view, Ledger.lua)
